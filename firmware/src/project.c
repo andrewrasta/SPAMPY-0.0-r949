@@ -593,7 +593,12 @@ UI_SMALL static void *up_stage(void) { return &proj_tmp; }   /* upreset.c: a use
  * experiment stores the three song sections and the autosave in the unused
  * user-WAV flash area (0xA0000..): two adjacent sectors per A/B copy.
  * Built-in samples and user-preset banks are outside this range. */
+#if BOARD_SMK37
+#define PROJ_X_BASE 0xC2000u                    /* 64 KiB inside FL_SMP (0xC2000..0xD1FFF), clear of BTIF/USRTRIM */
+_Static_assert(PROJ_X_BASE + (2u * ARR_SCENES + 2u) * (2u * ST_SECTOR) <= 0xD6000u, "SMK: PROJ_X overlaps USR1");
+#else
 #define PROJ_X_BASE 0xA0000u
+#endif
 #define PROJ_X_COPY (2u * ST_SECTOR)
 #define PROJ_X_CAP (PROJ_X_COPY - ST_PAYLOAD_OFF)
 #define PROJ_X_TAG 0x53503634u                  /* "SP64": do not resume the broken pre-recovery five-track autosave */
@@ -855,10 +860,16 @@ UI_SMALL static void persist_boot(void)                    /* before settings_in
 #if FELUCCA_FLASH
     persist_t p;
     uint32_t f = irq_save();
-    flash_ok = FL_FAR(fl_jedec_ram)() == 0x856014u;       /* the expected 1 MiB part, else stay RAM-only */
+    flash_ok = FL_JEDEC_OK(FL_FAR(fl_jedec_ram)());       /* the expected 1 MiB part, else stay RAM-only */
     irq_restore(f);
     if (!flash_ok)
         return;
+#if BOARD_SMK37
+    if (st_owner_check()) {
+        flash_ok = 0;
+        return;
+    }
+#endif
     fl_plain_window_init();                        /* flash above 0x93000 reads as plaintext through XIP
                                                     * (user sample sets are played from there) */
     {

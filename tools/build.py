@@ -48,6 +48,9 @@ SDK_SHA256 = {
 }
 
 PRODUCT = "FM-1_949"                # r948 plus centered pause text in Neon Pang and Neon Bubbles
+BOARD = "fm1"
+MODEL = "pro"
+SMK_MODELS = {"pro": ("SMK-37 Pro", "", "0"), "elite": ("SMK-37 Elite", "-elite", "1"), "mke": ("MKE-P37", "-mke", "2")}
 VERSION = "0.0"
 
 
@@ -151,6 +154,9 @@ def build_loader():
     LDR.mkdir(parents=True, exist_ok=True)
     src = FW / "loader"
     flags = [*CFLAGS, "-Ifirmware/hal", "-Ifirmware/src"]
+    if BOARD == "smk37":
+        flags.append("-DBOARD_SMK37=1")
+        flags.append(f"-DFELUCCA_SMK_MODEL={SMK_MODELS[MODEL][2]}")
     tc_all(("cc", "-c", src / "crt0_ldr.S", "-o", LDR / "crt0_ldr.o"),
            ("cc", *flags, "-c", src / "loader.c", "-o", LDR / "loader.o"))
     elf = LDR / "loader.elf"
@@ -180,6 +186,9 @@ def build_loader():
 
 def build_app():
     flags = [*CFLAGS, "-mcpu=r3", "-mfprev1", "-ffp-contract=off", "-Ifirmware/hal", "-Ifirmware/src", "-Ibuild/gen"]
+    if BOARD == "smk37":
+        flags.append("-DBOARD_SMK37=1")
+        flags.append(f"-DFELUCCA_SMK_MODEL={SMK_MODELS[MODEL][2]}")
     for flag in ("FELUCCA_FLASH", "FELUCCA_OTA", "FELUCCA_OTA_DRYRUN", "FELUCCA_CDC", "FELUCCA_UART",
                  "FELUCCA_ICONS", "FELUCCA_SLICE", "FELUCCA_CPU1", "FELUCCA_LOGO_TEXT"):
         v = os.environ.get(flag)    # unset: the default in firmware/src/felucca.c
@@ -326,12 +335,23 @@ def mmio_check():
 
 
 def main():
-    global PRODUCT, VERSION
+    global PRODUCT, VERSION, BOARD, MODEL, APP_SLOT
     ap = argparse.ArgumentParser()
     ap.add_argument("--release", metavar="X.Y", help="release build: identity FM-1_9XY, version string X.Y")
+    ap.add_argument("--board", choices=("fm1", "smk37"), default="fm1")
+    ap.add_argument("--model", choices=("pro", "elite", "mke"), default="pro")
     ap.add_argument("--sdk", type=Path, help="JieLi AC79 SDK checkout (default: $AC79_SDK)")
     a = ap.parse_args()
-    name = "felucca.fwsc"
+    BOARD = a.board
+    MODEL = a.model
+    fm1pkg_make.set_board(BOARD)
+    APP_SLOT = fm1pkg_make.APP_SLOT
+    if BOARD == "smk37":
+        prefix, suf, _ = SMK_MODELS[MODEL]
+        PRODUCT = f"{prefix}_949"
+        name = f"spampy-smk37{suf}.fwsc"
+    else:
+        name = "felucca.fwsc"
     if a.release:                   # one digit each: the identity has room for two
         m = re.fullmatch(r"(\d+)\.(\d+)(-[A-Za-z0-9]+)?", a.release)
         if not m:
@@ -339,11 +359,16 @@ def main():
         # Every delivery must carry a new OTA identity.  The FM-1 rejects an
         # update whose identity equals the firmware already installed, even
         # when its version text and payload are newer.
-        PRODUCT = "FM-1_989"
+        if BOARD == "smk37":
+            prefix, suf, _ = SMK_MODELS[MODEL]
+            PRODUCT = f"{prefix}_989"
+            name = f"spampy-smk37{suf}-{a.release}.fwsc"
+        else:
+            PRODUCT = "FM-1_989"
+            name = f"spampy-{a.release}.fwsc"
         # The suffix distinguishes the downloaded test file only.  Keeping it
         # out of ABOUT prevents a long string from overflowing the FM-1 LCD.
         VERSION = "SPAMPY " + m.group(1) + "." + m.group(2)
-        name = f"spampy-{a.release}.fwsc"
     fm1pkg_make.SDK = a.sdk
     for rel, sha in SDK_SHA256.items():          # fail early without the SDK
         if hashlib.sha256(fm1pkg_make.sdk_file(rel)).hexdigest() != sha:

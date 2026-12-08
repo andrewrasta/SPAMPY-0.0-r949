@@ -41,10 +41,19 @@ static uint32_t pow2_q16(int32_t d16)
  * smp_zone_t layout (off relative to the slot's data at +512) + IMA ADPCM data. */
 #include "../hal/fm1_xip.h"   /* relative: hostsim includes this file too */
 #define SMP_USER_SLOTS 4
+#define SMP_USER_SIZE 0x14000u
+#if BOARD_SMK37
+#define SMP_USER_FLASH_SLOTS 1u
+#define SMP_USER_BASE 0xD6000u                      /* USR1: 0xD6000..0xE9FFF (after PROJ_X 0xC2000..0xD1FFF) */
+#define SMP_USER_OFF(k) (SMP_USER_BASE + (k) * SMP_USER_SIZE)
+#define SMP_USER_HAS(k) ((uint32_t)(k) < SMP_USER_FLASH_SLOTS)
+_Static_assert(SMP_USER_BASE + SMP_USER_FLASH_SLOTS * SMP_USER_SIZE <= 0xEA000u, "SMK: user slot past FL_SMP");
+#else
 #define SMP_USER_BASE 0xA0000u                      /* USR1..USR3: 0xA0000..0xDBFFF */
 #define SMP_USER4_BASE 0xE7000u                     /* USR4 (2.4): the free flash after the FM6 bank, 0xE7000..0xFAFFF */
-#define SMP_USER_SIZE 0x14000u
 #define SMP_USER_OFF(k) ((k) < 3u ? SMP_USER_BASE + (k) * SMP_USER_SIZE : SMP_USER4_BASE)
+#define SMP_USER_HAS(k) 1
+#endif
 #define SMP_USER_DATA 512u
 #define SMP_USER_MAGIC 0x504D5346u                  /* "FSMP" */
 #define SMP_NALL (SMP_NSETS + SMP_USER_SLOTS)
@@ -81,12 +90,15 @@ static int smp_zone_ok(const smp_zone_t *z, uint32_t data_len)
 }
 static void smp_user_scan(uint32_t k)
 {
-    const smp_user_hdr_t *h = (const smp_user_hdr_t *)smp_user_xip(k);
+    const smp_user_hdr_t *h;
     static smp_zone_t zs[16];
     uint32_t i, base;
     smp_user_gen++;
-    usr_nz[k] = 0;                                  /* (from here no new voice takes the slot) */
+    usr_nz[k] = 0;
     slc_user_scan(k, 0);
+    if (!SMP_USER_HAS(k))
+        return;
+    h = (const smp_user_hdr_t *)smp_user_xip(k);
     if (h->magic != SMP_USER_MAGIC || h->version != 1 || !h->nz || h->nz > 16u ||
         h->data_len > SMP_USER_SIZE - SMP_USER_DATA)
         return;

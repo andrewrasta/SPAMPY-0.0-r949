@@ -52,6 +52,31 @@ static uint32_t st_crc32(const void *p, uint32_t n)   /* zlib CRC-32, 4 bits per
     return ~c;
 }
 
+#if BOARD_SMK37
+#define ST_SMK_BASE 0x9D000u
+#define ST_SMK_SECTORS (2u * OBJ_COUNT)
+#define ST_OWNER_OFF 0xAF000u
+_Static_assert(ST_SMK_BASE + ST_SMK_SECTORS * ST_SECTOR <= ST_OWNER_OFF, "SMK store: objects overlap owner tag");
+_Static_assert(ST_OWNER_OFF + ST_SECTOR <= FL_DATA_HI, "SMK store: owner tag past FL_DATA");
+UI_SMALL static uint32_t st_sector(uint32_t obj, uint32_t copy)
+{
+    return ST_SMK_BASE + ((obj % OBJ_COUNT) * 2u + (copy & 1u)) * ST_SECTOR;
+}
+UI_SMALL static int st_owner_check(void)
+{
+    static const uint8_t TAG[16] = "SMK37DATASPAMPY";
+    uint8_t cur[16];
+    uint32_t i;
+    if (st_read(ST_OWNER_OFF, cur, sizeof cur) == 0 && memcmp(cur, TAG, sizeof TAG) == 0)
+        return 0;
+    for (i = 0; i < ST_SMK_SECTORS; i++)
+        if (st_erase(ST_SMK_BASE + i * ST_SECTOR))
+            return -1;
+    if (st_erase(ST_OWNER_OFF))
+        return -1;
+    return st_prog(ST_OWNER_OFF, TAG, sizeof TAG);
+}
+#else
 UI_SMALL static uint32_t st_sector(uint32_t obj, uint32_t copy)  /* flash offset of copy A (0) / B (1) */
 {
     if (obj == OBJ_SETTINGS)
@@ -64,6 +89,7 @@ UI_SMALL static uint32_t st_sector(uint32_t obj, uint32_t copy)  /* flash offset
         return 0xDC000u + (obj - OBJ_UPRESET0) * 2u * ST_SECTOR + copy * ST_SECTOR;
     return 0x97000u + (obj - OBJ_PROJECT0) * 2u * ST_SECTOR + copy * ST_SECTOR;
 }
+#endif
 
 #include "scratch.h"                          /* sloop-lab: the payload buffer is the main loop's shared scratch */
 #define st_buf (main_scratch.st)
