@@ -14,4 +14,5 @@ static int fm1_led_anim_on(void) { return 0; }
 static void fm1_led_idle_start(uint32_t glow) { (void)glow; }
 static int fm1_led_idle_on(void) { return 0; }
 static void fm1_led_anim_stop(void) {}
-static uint8_t fm1_led_dim[FM1_NCOL], fm1_led_breath[FM1_NCOL], fm1_led_mid[FM1_NCOL];
+static uint8_t fm1_led_dim[FM1_NCOL], fm1_led_breath[FM1_NCOL], fm1_led_mid[FM1_NCOL], fm1_led_bg[FM1_NCOL];
+static uint32_t fm1_led_bg_ns;
