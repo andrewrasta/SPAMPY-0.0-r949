@@ -169,13 +169,17 @@ static __attribute__((noinline)) void cz_native_render(track_t *t,voice_t *v,int
     cz_voice_t *c=cz_voice(t,v);const cz_native_def_t (*defs)[3]=cz_part((uint32_t)(t-trk)%NPART)->native_def;cz_hw_pd_t pd[2];
     uint32_t inc[2],ph[2]={v->ph[0],v->ph[1]},tg[2]={(uint32_t)v->s[0],(uint32_t)v->s[1]};
     float amp[2][2],step[2];
+    /* ENV OVR deliberately replaces only the DCA amplitude curve.  The CZ's
+     * native pitch and phase envelopes remain intact, while m->amp1 supplies
+     * the user-controlled Attack and Release. */
+    uint32_t ovr=(uint32_t)t->env_ovr_on;
     uint32_t ls=b[0]&3u,first=ls==1u?1u:0u,last=ls>=2u?1u:first;
     float vib=cz_native_vibrato(c,b),oct=(b[0]>>2)==1u?12.0f:(b[0]>>2)==2u?-12.0f:0.0f;
     for(uint32_t l=0;l<2u;l++){
         uint32_t src=ls==2u?0u:l,off=src*57u;
         uint32_t av=15u-(b[20u+off]>>4),al=b[16u+off]>>4;
         int heard=l>=first && l<=last;
-        if(heard)amp[l][0]=cz_native_amp(c->native_eg[l][2].level,al,av,v->vel);
+        if(heard)amp[l][0]=ovr?cz_native_amp(127.0f,al,av,v->vel):cz_native_amp(c->native_eg[l][2].level,al,av,v->vel);
         float pitch=cz_native_env_tick(&c->native_eg[l][0],&defs[src][0],v->gate);
         float depth=cz_native_env_tick(&c->native_eg[l][1],&defs[src][1],v->gate);
         uint32_t kfn=v->note>36u?v->note-36u:0u;
@@ -184,7 +188,7 @@ static __attribute__((noinline)) void cz_native_render(track_t *t,voice_t *v,int
         /* Unheard envelopes keep advancing. Their stateless waveform,
          * amplitude and frequency preparation cannot affect next-note state. */
         if(!heard)continue;
-        amp[l][1]=cz_native_amp(c->native_eg[l][2].level,al,av,v->vel);
+        amp[l][1]=ovr?cz_native_amp(127.0f,al,av,v->vel):cz_native_amp(c->native_eg[l][2].level,al,av,v->vel);
         float difference=amp[l][1]-amp[l][0];
         step[l]=n==CTL?difference*(1.0f/CTL):difference/(float)n;
         uint32_t pv=15u-(b[54u+off]>>4),wv=15u-(b[37u+off]>>4);
@@ -221,6 +225,7 @@ static __attribute__((noinline)) void cz_native_render(track_t *t,voice_t *v,int
         }
         float sample=first==last?line[first]:modulation==4u?line[0]*line[1]*2.0f:(line[0]+line[1])*0.5f;
         float gain=((float)m->amp0+(float)(m->amp1-m->amp0)*(float)i*(1.0f/CTL))*(1.0f/32768.0f);
+        if(ovr && (uint32_t)t->p[P_E7]%4u==3u)gain*=0.60f; /* FAT ENSEMBLE alone needs the safety trim */
         out[i]+=(int32_t)(sample*gain*(4.0f*VOICE_FS));
     }
     v->ph[0]=ph[0];v->ph[1]=ph[1];v->s[0]=(int32_t)tg[0];v->s[1]=(int32_t)tg[1];

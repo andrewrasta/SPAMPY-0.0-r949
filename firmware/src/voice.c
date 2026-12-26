@@ -141,6 +141,7 @@ static uint32_t voice_kills;                            /* voices given up (budg
 static void voice_kill(voice_t *v)                      /* fade out over the next blocks (env_tick stage 4) */
 {
     v->gate = 0;
+    v->dest_stage = 3;
     if (v->stage != 4u)
         v->kill = KILL_BLOCKS;
     v->stage = 4;
@@ -309,12 +310,13 @@ static void voice_start(track_t *t, voice_t *v, uint32_t note, uint32_t vel, int
     v->pitch16 = (int32_t)note * 16;
     glide_set(t, v, glide);
     v->penv = 32767;                                    /* the pitch envelope starts over (not on legato) */
+    v->dest_env = 0;
+    v->dest_stage = 1;
     if (!sounding) {
         v->env = 0;
         v->env_out = 0;
     }                                                   /* sounding: the attack starts from the current level */
     if(e==&ENG_CZ)cz_voice_was[(uint32_t)(t-trk)%NPART]=(uint8_t)sounding;
-    if(e==&ENG_SID)sid_voice_was[(uint32_t)(t-trk)%NPART]=(uint8_t)sounding;
     if(e==&ENG_PROPHET)p5_voice_was[(uint32_t)(t-trk)%NPART]=(uint8_t)sounding;
     e->note_on(t, v);
     if (sounding && !eng_sampled(e)) {                 /* retrigger / steal: keep phases and filter states */
@@ -502,6 +504,7 @@ static void trk_note_off(track_t *t, uint32_t note)
                     if (t->v[i].gate) {
                         t->v[i].gate = 0;
                         t->v[i].stage = 3;
+                        t->v[i].dest_stage = 3;
                     }
                 t->mono_note = 0;
             }
@@ -512,6 +515,7 @@ static void trk_note_off(track_t *t, uint32_t note)
             (mode == V_POLY || i >= (mode == V_UNISON ? trk_nvoice(t) : 1u) || t->mono_note != note)) {
             t->v[i].gate = 0;
             t->v[i].stage = 3;
+            t->v[i].dest_stage = 3;
         }
 }
 
@@ -522,6 +526,7 @@ static void trk_all_off(track_t *t)
     for (i = 0; i < NVOICE; i++) {
         t->v[i].gate = 0;
         t->v[i].stage = t->v[i].active ? 3 : 0;
+        t->v[i].dest_stage = t->v[i].active ? 3 : 0;
     }
     t->nmono = 0;
     t->mono_note = 0;
@@ -668,15 +673,19 @@ static __attribute__((noinline)) void esync_coef(const track_t *t)   /* (not inl
 {
     const int16_t *p = t->p;
     uint32_t *ek = esync_k[(uint32_t)(t - trk) % NTRK];
-    if (p[P_ESYNC]) {
+    uint32_t ownovr = ENGINES[t->eng_req % NENGINES]->ownenv && t->env_ovr_on;
+    if (p[P_ESYNC] && !ENGINES[t->eng_req % NENGINES]->ownenv) {
         uint32_t q = (uint32_t)FS * 60u / (uint32_t)clamp(song.g[G_BPM], 20, 300);   /* a beat (a quarter), samples */
         ek[0] = esync_one(q, p[P_ATK], 0);
         ek[1] = esync_one(q, p[P_DEC], 1);
         ek[2] = esync_one(q, p[P_REL], 2);
     } else {                                            /* OFF: the tables, as always */
-        ek[0] = ENV_LIN[p[P_ATK] & 127];
+        /* Own-envelope engines use the live ENV OVR values here.  Before
+         * this, the ENV OVR page changed only its display while CZ continued
+         * to read P_ATK/P_REL from the untouched factory patch. */
+        ek[0] = ENV_LIN[(ownovr ? t->env_ovr_atk : p[P_ATK]) & 127];
         ek[1] = ENV_EXP[p[P_DEC] & 127];
-        ek[2] = ENV_EXP[p[P_REL] & 127];
+        ek[2] = ENV_EXP[(ownovr ? t->env_ovr_rel : p[P_REL]) & 127];
     }
 }
 
@@ -723,6 +732,32 @@ static int32_t env_tick(track_t *t, voice_t *v)
     return v->env >> 9;
 }
 
+/* A second envelope used only as a modulation source for ENV DEST on engines
+ * with their own native envelopes.  It never changes gate, voice lifetime or
+ * the original sound; it simply follows the preset's ADSR values. */
+static int32_t env_dest_tick(const track_t *t, voice_t *v)
+{
+    const int16_t *p = t->p;
+    int32_t sus = (int32_t)p[P_SUS] << 17;
+    switch (v->dest_stage) {
+    case 1:
+        v->dest_env += (int32_t)ENV_LIN[p[P_ATK] & 127];
+        if (v->dest_env >= (1 << 24)) { v->dest_env = 1 << 24; v->dest_stage = 2; }
+        break;
+    case 2:
+        v->dest_env += mulq16(sus - v->dest_env, ENV_EXP[p[P_DEC] & 127]);
+        break;
+    case 3:
+        v->dest_env -= mulq16(v->dest_env, ENV_EXP[p[P_REL] & 127]);
+        if (v->dest_env < (1 << 12)) { v->dest_env = 0; v->dest_stage = 0; }
+        break;
+    default:
+        v->dest_env = 0;
+        break;
+    }
+    return v->dest_env >> 9;
+}
+
 /* render one block of a part into out (cleared here); returns the voices rendered */
 static uint32_t track_render(track_t *t, int32_t *out, uint32_t n)
 {
@@ -753,28 +788,43 @@ static uint32_t track_render(track_t *t, int32_t *out, uint32_t n)
     for (i = 0; i < NVOICE; i++) {
         voice_t *v = &t->v[i];
         vmod_t m;
-        int32_t env, pitch;
+        int32_t env, destenv, pitch;
         if (!v->active)
             continue;
         {
-            env = env_tick(t, v);
+            /* Prophet uses ENV OVR directly in its own native envelope.  A
+             * second output envelope would otherwise cut the true release. */
+            if (e == &ENG_PROPHET && t->env_ovr_on && v->stage != 4u)
+                env = 32767;
+            else
+                env = env_tick(t, v);
             if (e->ownenv && v->active) {               /* the engine's envelopes (FM6): they end the voice */
-                if (e->done(t, v)) {
+                /* CZ's native DCA and FM6's operator envelopes must not end
+                 * an ENV OVR voice: its external release is still sounding
+                 * through the common envelope. */
+                if (!((e == &ENG_CZ || e == &ENG_FM6) && t->env_ovr_on) && e->done(t, v)) {
                     v->active = v->gate = 0;
                     v->stage = 0;
                     v->kill = 0;
                     v->env = v->env_out = 0;
                     continue;
                 }
-                if (v->stage != 4u) {                   /* (the ADSR's release never ends it; a voice given up for
-                                                         * another part still fades out: env_tick stage 4) */
+                if (v->stage != 4u && !t->env_ovr_on) {  /* ENV OVR OFF: native envelope alone; a voice given up
+                                                         * for another part still fades out: env_tick stage 4 */
                     v->env = 1 << 24;
                     env = 32767;
                 }
             }
             if (e->amp)                                 /* the engine's own amplitude curve */
                 env = e->amp(t, v, env);
-            m.envq15 = e->ownenv ? 0 : env;
+            /* ENV DEST is deliberately separate from ENV OVR.  For a native
+             * engine it gets its own modulation-only ADSR, leaving the
+             * engine's amplitude envelope completely untouched. */
+            destenv = e->ownenv ? env_dest_tick(t, v) : env;
+            /* Prophet has a real native envelope available: use it here as
+             * before.  Other own-envelope engines use the independent source. */
+            m.envq15 = e->ownenv ? (t->env_dest_on ?
+                         (e->env_source ? e->env_source(t, v) : destenv) : 0) : env;
             m.amp1 = e->ownenv ? env : mulq15(env, v->vel * 258);
             if (p[P_LD_AMP])
                 m.amp1 = mulq15(m.amp1, 32767 - mulq15(p[P_LPOL] ? lfo : (lfo + 32768) >> 1, p[P_LD_AMP] * 258));
@@ -797,8 +847,15 @@ static uint32_t track_render(track_t *t, int32_t *out, uint32_t n)
         if (!env && !m.amp0 && v->stage == 2 && !eng_sampled(e))
             continue;                                   /* held at a silent sustain (SUS 0): nothing to render */
         {   /* the pitch in 1/4096 semitone: glide, LFO, the pitch envelope; the fraction goes into the increment */
+            /* For engines with their own envelope, ENV DEST is deliberately
+             * inactive while ENV OVR is OFF: the preset remains 100% native.
+             * With ENV OVR ON, all three destinations share its live curve. */
+            /* Match DIGITAL's ENV > PIT behaviour: it is a short pitch
+             * transient at note-on, never a permanent detune.  Own-envelope
+             * engines receive it only while ENV OVR is enabled. */
+            int32_t env_pit = e->ownenv ? (t->env_dest_on ? v->penv : 0) : v->penv;
             int32_t q = (v->pitch_cur << 8) + v->pitch_frac + ((lfo * p[P_LD_PIT] * 3) >> 7) +
-                        ((v->penv * p[P_ED_PIT] * 3) >> 7) + bendq;
+                        ((env_pit * p[P_ED_PIT] * 3) >> 7) + bendq;
             pitch = (q >> 8) + tune;
             m.pitch16 = clamp(pitch, 0, 2047);
             m.inc = pitch_inc(m.pitch16);

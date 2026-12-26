@@ -227,6 +227,6 @@ static const engine_t ENG_SAMPLE = {
         {"DRV", F_PCT, 0, 127, 0, 0, 0},
         {"-", F_INT, 0, 0, 0, 0, 0},
     },
-    SMP_PRESET_TABLE, 11u, -1, /* stable logical IDs; preset_data maps to the compact table */ sample_note_on, sample_render,
+    SMP_PRESET_TABLE, 4u, -1, /* four visible SAMPLE presets; preset_data maps their stable logical IDs */ sample_note_on, sample_render,
     0xFFFF, {P_E0, P_E4, P_ATK, P_REL},
 };

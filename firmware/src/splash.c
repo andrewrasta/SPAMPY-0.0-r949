@@ -1,22 +1,20 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
-/* SLOOP boot splash: the logo (tools/gen_logo.py -> sloop_logo.h: 16 colours, RLE runs of
- * (run - 1) << 4 | colour), drawn into the canvas in bands of at most 120 rows. */
+/* NEON 80S boot splash: custom 16-colour RLE artwork, drawn in bands of at most 120 rows. */
 #ifndef UI_SMALL                 /* (2.7) compiled for size: not the audio path (gfx.c UI_SMALL); the host tests: nothing */
 #define UI_SMALL
 #endif
-#ifndef FELUCCA_LOGO_TEXT       /* (2.7) 1: the boot logo as text, "S" and "LOOP" in the four track colours (4.6 KB of flash
-                                 * less: tools/build.py builds so by itself when the flash is full) */
+#ifndef FELUCCA_LOGO_TEXT       /* Build fallback: text only if the image cannot fit in flash. */
 #define FELUCCA_LOGO_TEXT 0
 #endif
 #if FELUCCA_LOGO_TEXT
 UI_SMALL static void sloop_logo_draw(uint32_t y0)
 {
-    static const char L[6] = {'S', 'P', 'A', 'M', 'P', 'Y'};
-    uint32_t i, w = text_w(&FONT_L, "SPAMPY"), k = w * 3u <= 232u ? 3u : 2u, h = 32u, off, y, x;
+    static const char L[8] = {'N', 'E', 'O', 'N', ' ', '8', '0', 'S'};
+    uint32_t i, w = text_w(&FONT_L, "NEON 80S"), k = w * 2u <= 232u ? 2u : 1u, h = 32u, off, y, x;
     int32_t px = 0;
     char c[2] = {0, 0};
     cv_begin(240, h * k, C_BLACK);
-    for (i = 0; i < 6u; i++) {
+    for (i = 0; i < 8u; i++) {
         c[0] = L[i];
         px = cv_text(px, 0, &FONT_L, c, i ? TE_COL_DEF[i - 1u] : C_WHITE);
     }
@@ -31,7 +29,7 @@ UI_SMALL static void sloop_logo_draw(uint32_t y0)
     cv_blit(0, y0 + 60u);
 }
 #else
-#include "sloop_logo.h"
+#include "neon80s_testarossa.h"
 UI_SMALL static void sloop_logo_draw(uint32_t y0)
 {
     uint32_t r0;
@@ -53,7 +51,7 @@ UI_SMALL static void sloop_logo_draw(uint32_t y0)
 /* Repaint the last 32 artwork rows, then place the signature over the picture. */
 UI_SMALL static void sloop_logo_signature(void)
 {
-    static const char name[] = "SPAMPY", ver[] = " 0.0";
+    static const char name[] = "SPAMPY", ver[] = " FM-1";
     uint32_t lo = (SLOOP_SPLASH_H - 32u) * SLOOP_SPLASH_W, hi = SLOOP_SPLASH_H * SLOOP_SPLASH_W, pos = 0, i;
     int32_t x, w;
     cv_begin(SLOOP_SPLASH_W, 32, C_BLACK);
@@ -80,5 +78,4 @@ UI_SMALL static void sloop_splash(void)
 {
     lcd_fill(0, 0, 240, 240, C_BLACK);
     sloop_logo_draw(0);
-    sloop_logo_signature();
 }

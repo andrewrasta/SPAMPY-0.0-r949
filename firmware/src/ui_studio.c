@@ -209,6 +209,40 @@ UI_SMALL static void te_dials(int32_t y0, const char *const lab[4], const char *
         te_text_c(30 + 60 * (int32_t)k, 0, val[k], ui.hot_t && ui.hot_col == k ? C_WHITE : TE_G4);
     cv_blit(0, (uint32_t)y0 + 40u);
 }
+/* MIX has five tracks.  Its fifth (drum) level is deliberately compact so all
+ * five level dials remain visible together. */
+UI_SMALL static void te_dials5(int32_t y0, const char *const lab[5], const char *const val[5], const int32_t ratio[5],
+                      uint32_t sig, uint32_t *cache)
+{
+    uint32_t k;
+    sig = studio_hash(sig, ui.msg_t ? ui.msg : "");
+    for (k = 0; k < 5u; k++) {
+        sig = studio_hash(sig * 7u + (uint32_t)ratio[k] + (ui.hot_t && ui.hot_col == k) * 5003u, lab[k]);
+        sig = studio_hash(sig, val[k]);
+    }
+    if (!ui.force && sig == *cache)
+        return;
+    *cache = sig;
+    cv_begin(240, ui.msg_t ? 240u - (uint32_t)y0 : 40u, C_BLACK);
+    if (ui.msg_t) {
+        cv_rect(0, 10, 240, 32, C_WHITE);
+        cv_text((240 - text_w(&FONT_TINY, ui.msg)) / 2, 18, &FONT_TINY, ui.msg, C_BLACK);
+        cv_blit(0, (uint32_t)y0);
+        return;
+    }
+    for (k = 0; k < 5u; k++) {
+        int32_t cx = 24 + 48 * (int32_t)k;
+        uint16_t c = k < 4u ? TE_COL[k] : TE_DRUM;
+        uint16_t d = k < 4u ? TE_DIM[k] : TE_DIM[3];
+        te_dial(cx, 12, 10, ratio[k], c, d);
+        te_text_c(cx, 24, lab[k], RGB(0, 245, 255));
+    }
+    cv_blit(0, (uint32_t)y0);
+    cv_begin(240, 16, C_BLACK);
+    for (k = 0; k < 5u; k++)
+        te_text_c(24 + 48 * (int32_t)k, 0, val[k], ui.hot_t && ui.hot_col == k ? C_WHITE : TE_G4);
+    cv_blit(0, (uint32_t)y0 + 40u);
+}
 
 UI_SMALL static void studio_open(uint32_t scope)
 {
@@ -534,7 +568,7 @@ UI_SMALL static void drum_screen_draw(void)
     {
         static char v[4][12];
         const char *val[4] = {v[0], v[1], v[2], v[3]};
-        static const char *const LG[4] = {"sound", "step", "hit", "level"}, *const LK[4] = {"kit", "level", "reverb", "pan"},
+        static const char *const LG[4] = {"sound", "step", "hit", "level"}, *const LK[4] = {"kit", "lock", "reverb", "pan"},
                                  *const LS[4] = {"sound", "tune", "decay", "body"};
         int32_t ratio[4];
         if (!drum_page) {
@@ -563,11 +597,11 @@ UI_SMALL static void drum_screen_draw(void)
             te_dials(184, LS, val, ratio, 3u, &footer);
         } else {
             fmt_int(v[0], (int32_t)kit + 1);
-            fmt_int(v[1], song.g[G_DRLVL] * 100 / 127);
+            str_cpy(v[1], drum_kit_lock() ? "on" : "off", sizeof v[1]);
             fmt_int(v[2], song.g[G_DRREV] * 100 / 127);
             fmt_int(v[3], TDRUM->p[P_PAN]);
             ratio[0] = (int32_t)kit * 1000 / (int32_t)(DRUM_KITS - 1u);
-            ratio[1] = song.g[G_DRLVL] * 1000 / 127;
+            ratio[1] = drum_kit_lock() ? 1000 : 0;
             ratio[2] = song.g[G_DRREV] * 1000 / 127;
             ratio[3] = (TDRUM->p[P_PAN] + 64) * 1000 / 127;
             te_dials(184, LK, val, ratio, 2u, &footer);
@@ -618,6 +652,7 @@ UI_SMALL static void grid_key(uint32_t k)
         }
     } else {
         dstep_set(st, drum_lane, LV_NORM, 0);
+        if (drum_kit_lock()) drum_step_kit_set(idx, drum_lane, drum_kit());
         TDRUM->seq_active = 1;
     }
     fm1_irq_on();
@@ -692,7 +727,10 @@ UI_SMALL static void drum_screen_input(uint32_t pressed, uint32_t home, uint32_t
                 undo_mark(TDRUM, ui.step_sess ? ui.step_sess : (ui.step_sess = (undo_sess += 4u) | 3u));
                 fm1_irq_off();
                 if (k == 2) {
-                    if (s > 0) dstep_set(st, drum_lane, LV_NORM, 0);
+                    if (s > 0) {
+                        dstep_set(st, drum_lane, LV_NORM, 0);
+                        if (drum_kit_lock()) drum_step_kit_set(drum_cursor, drum_lane, drum_kit());
+                    }
                     else dstep_clr(st, drum_lane);
                 } else if (dstep_has(st, drum_lane)) {
                     uint32_t r = (uint32_t)clamp((int32_t)lvl_rank(dstep_lvl(st, drum_lane)) + (s > 0 ? 1 : -1), 0, 3);
@@ -720,7 +758,7 @@ UI_SMALL static void drum_screen_input(uint32_t pressed, uint32_t home, uint32_t
             if (k == 3) drum_body[kit][drum_lane] = (int8_t)clamp((int32_t)drum_body[kit][drum_lane] + s, -4, 4);
         } else {
             if (k == 0) TDRUM->p[P_E0] = (int16_t)clamp(TDRUM->p[P_E0] + s, 0, DRUM_KITS - 1);
-            if (k == 1) song.g[G_DRLVL] = (int16_t)clamp(song.g[G_DRLVL] + s, 0, 127);
+            if (k == 1) TDRUM->p[P_E1] = (int16_t)!TDRUM->p[P_E1];
             if (k == 2) song.g[G_DRREV] = (int16_t)clamp(song.g[G_DRREV] + s, 0, 127);
             if (k == 3) TDRUM->p[P_PAN] = (int16_t)clamp(TDRUM->p[P_PAN] + s, -64, 63);
         }
@@ -744,10 +782,16 @@ UI_SMALL static void te_digit(int32_t x, int32_t y, int32_t w, int32_t h, int32_
 }
 
 static uint8_t rec_shown;
-/* the four tracks, compact, from y0: the one that records is framed in red */
+/* Five real project tracks (four synths + DRUM), compact enough to stay fully
+ * visible on the REC page.  The recorder itself already uses NTRK everywhere;
+ * this panel must never crop its fifth status lane. */
 UI_SMALL static void rec_rows(uint32_t rt, uint32_t take, uint32_t y0, uint32_t *cache)
 {
-    uint32_t sig = rt * 3u + rec_wait + take * 5u + drum_kit() * 977u + y0, i, j;
+    /* Armed REC has room for 17-pixel lanes; count-in/free-take retain the
+     * compact lanes so they do not cover their timer / footer. */
+    uint32_t row_h = y0 < 120u ? 17u : 15u;
+    uint32_t lane_h = row_h - 1u, step_h = row_h == 17u ? 7u : 6u;
+    uint32_t sig = rt * 3u + rec_wait + take * 5u + drum_kit() * 977u + y0 + row_h, i, j;
     for (i = 0; i < NTRK; i++) {
         char b[16];
         if (i == TRK_DRUM) str_cpy(b, DRUM_KIT_NAMES[drum_kit()], sizeof b);
@@ -758,25 +802,33 @@ UI_SMALL static void rec_rows(uint32_t rt, uint32_t take, uint32_t y0, uint32_t 
     if (!ui.force && sig == *cache)
         return;
     *cache = sig;
-    cv_begin(240, 76, C_BLACK);
+    /* Synthwave multitrack recorder: the data, arming and step previews are
+     * unchanged; this is only a new visual treatment for the REC screen. */
+    cv_begin(240, row_h * NTRK + 1u, RGB(5, 2, 24));
     for (i = 0; i < NTRK; i++) {
         const track_t *t = &trk[i];
         uint32_t len = (uint32_t)clamp(t->p[P_SLEN], 1, 64), armed = i == rt;
-        int32_t y = (int32_t)i * 19;
+        int32_t y = (int32_t)(i * row_h);
         char b[16];
         uint32_t ci = i < 4u ? i : 3u;
-        cv_rect(0, y, 240, 18, armed ? RGB(255, 73, 215) : TE_DIM[ci]);
-        cv_rect(1, y + 1, 238, 16, armed ? TE_MID[ci] : C_BLACK);
-        cv_rect(4, y + 3, 12, 12, armed ? TE_COL[ci] : TE_DIM[ci]);
+        uint16_t base = i == TRK_DRUM ? RGB(255, 178, 0) : TE_COL[ci];
+        uint16_t lane = armed ? RGB(255, 73, 215) : base;
+        cv_rect(4, y + 1, 232, lane_h, RGB(9, 4, 38));
+        cv_rect(4, y + 1, 232, 2, lane);
+        cv_rect(4, y + (int32_t)row_h - 2, 232, 2, armed ? RGB(128, 20, 145) : TE_DIM[ci]);
+        cv_rect(4, y + 1, 2, lane_h, armed ? RGB(255, 73, 215) : TE_DIM[ci]);
+        cv_rect(7, y + 5, 8, 7, lane);
         if (i == TRK_DRUM) str_cpy(b, DRUM_KIT_NAMES[drum_kit()], sizeof b);
         else trk_short_name(i, b);
         b[10] = 0;
-        cv_text(22, y + 1, &FONT_TINY, b, C_WHITE);
+        cv_text(20, y + 1, &FONT_TINY, b, C_WHITE);
         for (j = 0; j < 16u; j++) {
             uint32_t a = j * len / 16u, z = (j + 1u) * len / 16u, k, on = 0;
             if (z == a) z = a + 1u;
             for (k = a; k < z && k < NSTEP; k++) if (trk_step_on(t, k)) on = 1;
-            cv_rect(106 + (int32_t)j * 8, y + 5, 6, 8, on ? (armed ? TE_COL[ci] : TE_DIM[ci]) : TE_G1);
+            cv_rect(105 + (int32_t)j * 8, y + 6, 6, step_h, on ? lane : RGB(24, 13, 65));
+        /* The fuchsia lane border is the arm/live indication.  Do not add a
+         * word here: short preset names and the step grid need all the row. */
         }
     }
     cv_blit(0, y0);
@@ -793,6 +845,7 @@ UI_SMALL static void rec_screen_draw(void)
     uint32_t sig, take = ft_on, empty = take || project_empty(), rt = take ? ft_trk % NTRK : song.sel;
     uint32_t blink = (fm1_ms / 250u) & 1u, secs = take ? ft_t * CTL / FS : 0u, bars = 0, bpm = 0;
     uint32_t lay = take ? 1u : 2u, free = empty && !rec_tempo && !take, count = ci_on;
+    uint32_t rec_body_h = count ? 64u : 56u, rec_rows_y = count ? 106u : 98u;
     if (take)
         bars = ft_fit(ft_t, &bpm);
     if (!rec_shown || lay != layout) {
@@ -845,25 +898,35 @@ UI_SMALL static void rec_screen_draw(void)
     if (ui.force || sig != body) {
         static const char *const L1[3] = {"play freely", "play a note", "press play"};
         static const char *const L2[3] = {"then rec on the 1", "it starts the loop", "4 clicks, then rec"};
-        static const char *const L3[3] = {"the tempo follows you", "play: go  rec: cancel", "rec: cancel"};
         uint32_t m = free ? 0u : rec_count ? 2u : 1u;
         body = sig;
-        cv_begin(240, 64, C_BLACK);
+        cv_begin(240, rec_body_h, RGB(9, 2, 29));
+        cv_rect(5, 1, 230, rec_body_h - 2u, RGB(20, 4, 48));
+        cv_rect(5, 1, 230, 2, RGB(255, 73, 215));
+        cv_rect(5, (int32_t)rec_body_h - 3, 230, 2, RGB(0, 160, 200));
+        cv_rect(5, 1, 2, rec_body_h - 2u, RGB(120, 18, 145));
+        cv_rect(233, 1, 2, rec_body_h - 2u, RGB(0, 110, 150));
         if (count) {                                    /* the count-in: 4, 3, 2, 1 */
             te_digit(96, 4, 30, 54, 6, 4u - (ci_beat > 3u ? 3u : ci_beat), C_WHITE);
             te_disc(60, 31, 12, RGB(255, 73, 215));
-            cv_text(144, 14, &FONT_TINY, "count-in", TE_G4);
-            cv_text(144, 34, &FONT_TINY, "rec: cancel", TE_G3);
+            cv_text(144, 14, &FONT_TINY, "COUNT-IN", RGB(0, 225, 255));
+            cv_text(144, 34, &FONT_TINY, "REC: CANCEL", C_WHITE);
         } else {
-            te_disc(28, 30, 18, RGB(255, 73, 215));
-            te_disc(28, 30, 7, C_BLACK);
-            cv_text(60, 6, &FONT_TINY, L1[m], C_WHITE);
-            cv_text(60, 24, &FONT_TINY, L2[m], TE_G4);
-            cv_text(60, 42, &FONT_TINY, L3[m], TE_G3);
+            /* Small synthwave sun: purely decorative, replacing the old REC dot. */
+            te_disc(28, 29, 15, RGB(255, 73, 215));
+            cv_rect(14, 34, 29, 2, RGB(20, 4, 48));
+            cv_rect(16, 38, 25, 2, RGB(20, 4, 48));
+            cv_rect(19, 42, 19, 2, RGB(20, 4, 48));
+            cv_text(60, 5, &FONT_TINY, "RECORDER READY", RGB(255, 73, 215));
+            cv_text(60, 20, &FONT_TINY, L1[m], C_WHITE);
+            cv_text(60, 35, &FONT_TINY, L2[m], RGB(0, 225, 255));
+            cv_rect(60, 58, 160, 1, RGB(70, 24, 105));
+            { uint32_t q; for (q = 0; q < 9u; q++)
+                cv_rect(60 + (int32_t)q * 20, 56, 1, 5, RGB(0, 170, 205)); }
         }
         cv_blit(0, 42);
     }
-    rec_rows(rt, 0u, 106u, &rows);
+    rec_rows(rt, 0u, rec_rows_y, &rows);
     {   /* the dials: how it records */
         static char v[3][10];
         static const char *const LAB_E[4] = {"mode", "length", "start", "quant"};

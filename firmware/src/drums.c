@@ -10,29 +10,70 @@
 extern int ui_drum_loud(void);
 extern int ui_loud_q8(const track_t *);
 #include "drum_synth.c"       /* synthesised kits (DS_KITS) */
-/* P_E0 was unused on the drum track: it holds the kit. 0..4: the GM sample kit and its four
- * treatments (as before: old projects keep their kit), 5..: the synthesised kits, then (2.4) USR1..USR4:
+/* P_E0 was unused on the drum track: it holds the kit. 0: the fixed KAVINSKY sample kit,
+ * 1..: the synthesised kits, then (2.4) USR1..USR4:
  * a user sample slot as a kit (the web editor's DRUM KIT: a sound per lane, zone lo..hi = the lane's note),
  * and USR3+4: one kit over the slots USR3 and USR4 (a lane's sound in either) */
-#define DRUM_SAMPLED 5u
+#define DRUM_KAVINSKY 0u
+#define DRUM_SAMPLED 1u
 #define DRUM_USR (DRUM_SAMPLED + DS_NKITS)
 #define DRUM_PAIR (DRUM_USR + SMP_USER_SLOTS)   /* USR3+4: one kit in two slots (the editor splits it), ~15 s */
 #define DRUM_SYN (DRUM_PAIR + 1u)                /* SLOOP 2.5: SYN1..SYN4, your synthesised kits (drum_synth.c dsu) */
 #define DRUM_KITS (DRUM_SYN + DSU_N)
-static const char *const DRUM_KIT_NAMES[] = {"ACOUSTIC", "DEEP", "TIGHT", "BRIGHT", "DUST", DS_KIT_NAME_LIST,
+static const char *const DRUM_KIT_NAMES[] = {"KAVINSKY", DS_KIT_NAME_LIST,
                                              "USR1", "USR2", "USR3", "USR4", "USR3+4",
                                              "SYN1", "SYN2", "SYN3", "SYN4"};
-static const char *const DRUM_KIT_STYLES[] = {"STUDIO", "SOFT", "PUNCHY", "BRIGHT", "DUSTY", DS_KIT_STYLE_LIST,
+static const char *const DRUM_KIT_STYLES[] = {"SYNTHWAVE", DS_KIT_STYLE_LIST,
                                               "YOUR KIT", "YOUR KIT", "YOUR KIT", "YOUR KIT", "BIG KIT",
                                               "YOUR SYNTH", "YOUR SYNTH", "YOUR SYNTH", "YOUR SYNTH"};
 _Static_assert(sizeof(DRUM_KIT_NAMES) / sizeof(DRUM_KIT_NAMES[0]) == DRUM_KITS, "a name per kit");
 static uint32_t drum_kit(void) { return (uint32_t)clamp(TDRUM->p[P_E0], 0, DRUM_KITS - 1); }
+/* KIT LOCK is deliberately a drum-only option.  With it on, a recorded lane
+ * remembers the kit which made that hit; off keeps the classic behaviour in
+ * which a pattern follows the currently selected kit. */
+static int drum_kit_lock(void) { return TDRUM->p[P_E1] != 0; }
 #define DRUM_DEFAULT_KIT DRUM_SAMPLED   /* power-on: 808 */
+
+/* Each 1/16 step can hold hits from two different source kits.  Two kit IDs
+ * plus one bit per lane costs just four bytes per step, so the three saved
+ * project sections still fit in the FM-1's noinit RAM. */
+typedef struct {
+    uint8_t kit[2];
+    uint16_t kit1_lanes;       /* set: this lane uses kit[1], clear: kit[0] */
+} drum_kit_snap_t;
+static drum_kit_snap_t drum_step_kit[NSTEP];
+static uint32_t drum_step_kit_of(uint32_t step, uint32_t lane)
+{
+    const drum_kit_snap_t *s = &drum_step_kit[step % NSTEP];
+    return s->kit[(s->kit1_lanes >> (lane & 15u)) & 1u] % DRUM_KITS;
+}
+static void drum_step_kit_set(uint32_t step, uint32_t lane, uint32_t kit)
+{
+    drum_kit_snap_t *s = &drum_step_kit[step % NSTEP];
+    uint16_t bit = (uint16_t)(1u << (lane & 15u));
+    uint16_t used = ((uint16_t)TDRUM->dstep[step % NSTEP].on[0] |
+                     (uint16_t)TDRUM->dstep[step % NSTEP].on[1] << 8) & ~bit;
+    kit %= DRUM_KITS;
+    if (!used) {
+        s->kit[0] = s->kit[1] = (uint8_t)kit;
+        s->kit1_lanes &= (uint16_t)~bit;
+    } else if (kit == s->kit[0]) {
+        s->kit1_lanes &= (uint16_t)~bit;
+    } else if (kit == s->kit[1]) {
+        s->kit1_lanes |= bit;
+    } else if (!(used & s->kit1_lanes)) {
+        s->kit[1] = (uint8_t)kit;
+        s->kit1_lanes |= bit;
+    } else if (!(used & ~s->kit1_lanes)) {
+        s->kit[0] = (uint8_t)kit;
+        s->kit1_lanes &= (uint16_t)~bit;
+    }
+}
 
 static struct {
     voice_t v[NDRUM];
     uint32_t age;
-    int16_t set;                 /* SMP_SETS index of "PERC" (GM map), -1 = none */
+    int16_t set;                 /* SMP_SETS index of "KAVINSKY", -1 = none */
     int32_t tail;                /* declick: the last output of cut voices, decaying */
     int32_t peak;                /* largest |output| since the UI last looked (TRACKS meter) */
     uint8_t kit[NDRUM];
@@ -66,7 +107,7 @@ static int32_t drum_set(void)
     if (drums.set == -2) {
         drums.set = -1;
         for (i = 0; i < SMP_NSETS; i++)
-            if (str_eq(SMP_SETS[i].name, "PERC"))
+            if (str_eq(SMP_SETS[i].name, "KAVINSKY"))
                 drums.set = (int16_t)i;
     }
     return drums.set;
@@ -199,8 +240,8 @@ static uint32_t vel_lvl(uint32_t vel)
 /* the metronome (GLO > GLOBAL > CLICK, and the REC count-in), 2.4.1: a voice of its own, mixed after the drum
  * track (fx.c mix_block), so it is heard with every kit (a user kit has no wood block: it was silent), whatever
  * the drum track's mute, a solo, its filter or slicer. A short sine tick: 1568 Hz on a bar's first beat, 1047 Hz
- * on the others, about 12 ms to fade by 1/e; its level follows GLO > DRUMS > LVL (100: as loud as the old
- * wood block). It costs a few hundred cycles a block while it sounds, nothing after */
+ * on the others, about 12 ms to fade by 1/e; GLO > DRUMS > CLICK controls its level independently of drums.
+ * It costs a few hundred cycles a block while it sounds, nothing after */
 static struct { uint32_t ph, inc; int32_t env, gain; } click;   /* env: Q30, 0 = silent */
 static uint32_t click_n;                         /* clicks so far, and the last one's accent (the host tests count them) */
 static uint8_t click_acc;
@@ -208,18 +249,19 @@ static void click_on(int accent)
 {
     click.ph = 0;
     click.inc = accent ? (uint32_t)(((uint64_t)1568u << 32) / FS) : (uint32_t)(((uint64_t)1047u << 32) / FS);
-    click.gain = accent ? 20000 : 12000;
+    click.gain = accent ? 30000 : 20000;
     click.env = 1 << 30;
     click_acc = (uint8_t)(accent != 0);
     click_n++;
 }
 static void click_render(int32_t *ml, int32_t *mr, uint32_t n)
 {
-    uint32_t i;
+    uint32_t i, lv;
     int32_t g;
     if (!click.env)
         return;
-    g = (int32_t)((int64_t)click.gain * song.g[G_DRLVL] / 100);
+    lv = (uint32_t)clamp(song.g[G_CLICKLVL], 0, 127);
+    g = (int32_t)((int64_t)click.gain * lv * lv * lv * lv / 100000000u);
     for (i = 0; i < n; i++) {
         int32_t v = (int32_t)(((int64_t)sine_i(click.ph) * (click.env >> 15) >> 15) * g >> 15);
         ml[i] += v;
@@ -283,18 +325,22 @@ static void drum_audition_poll(void)
     }
 }
 
-static void drum_on(uint32_t note, uint32_t vel)
+static void drum_on_kit(uint32_t note, uint32_t vel, uint32_t kit)
 {
     int32_t si = drum_set();
     const smp_set_t *set;
     voice_t *v = &drums.v[0];
-    uint32_t i, zi = 0xFFFFu, kit = drum_kit();
+    uint32_t i, zi = 0xFFFFu;
     int32_t zid = -1;
     if (note != 76u && note != 77u)                 /* the pads and key LEDs (not the click's wood block) */
         drums.hits |= (uint16_t)(1u << lane_of_note(note));
     if (note == 35u || note == 36u)
         drums.kick = 1;                             /* (DUCK) */
-    if (kit >= DRUM_SYN) {                          /* SYN1..SYN4: your synthesised kit */
+    if (kit == DRUM_KAVINSKY) {                      /* fixed 16-lane sample kit */
+        if (note == 76u || note == 77u)
+            return;                                  /* metronome click is not a kit lane */
+        note = LANE_NOTE[lane_of_note(note)];
+    } else if (kit >= DRUM_SYN) {                    /* SYN1..SYN4: your synthesised kit */
         const dsu_kit_t *u = dsu_kit(kit - DRUM_SYN);
         drum_synth_on(note, vel, kit, u->s, u->crush, 1);
         return;
@@ -312,11 +358,11 @@ static void drum_on(uint32_t note, uint32_t vel)
         }
         if (zid < 0)
             return;                                 /* (an empty slot, or no sound on this lane) */
-    } else if (kit >= DRUM_SAMPLED) {               /* synthesised kit */
+    } else if (kit >= DRUM_SAMPLED) {               /* synthesised factory kit */
         drum_synth_on(note, vel, kit, DS_KITS[kit - DRUM_SAMPLED].s, DS_KITS[kit - DRUM_SAMPLED].crush, 1);
         return;
     }
-    if (zid < 0) {                                  /* the GM sample kit */
+    if (zid < 0) {                                  /* the KAVINSKY sample kit */
         if (si < 0)
             return;
         set = &SMP_SETS[si];
@@ -375,6 +421,8 @@ static void drum_on(uint32_t note, uint32_t vel)
         }
     }
 }
+
+static void drum_on(uint32_t note, uint32_t vel) { drum_on_kit(note, vel, drum_kit()); }
 
 /* adds the drums into the dry mix and the reverb and delay sends; mono != 0: into mono instead, before
  * the pan and the sends (the SLICER, slicer.c slicer_drums, does those after it) */

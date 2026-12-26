@@ -38,7 +38,9 @@ static const char *const N_IBITS[] = {"1", "2", "3", "4", "5", "6", "7", "8", "9
 static const char *const N_IRATE[] = {"689", "919", "1.1k", "1.4k", "1.8k", "2.2k", "2.8k", "3.7k", "4.4k", "5.5k",
                                       "7.4k", "8.8k", "11k", "15k", "22k", "44k", 0};
 static const char *const N_AMODE[] = {"OFF", "UP", "DN", "UPDN", "RND", "ORD",   /* (append-only: seq.c AM_*) */
-                                       "REPEAT", "DNUP", "UP+8", "CONV", "DIVG", "PINKY", "THUMB", "WALK", "CHORD"};
+                                       "REPEAT", "DNUP", "UP+8", "CONV", "DIVG", "PINKY", "THUMB", "WALK", "CHORD",
+                                       "NEON", "N PULSE", "N DRIVE", "N WIDE", "N SHIMMER", "N DRIFT", "N ECHO",
+                                       "N HORIZON", "N CONST", "N SPACE", "N ORBIT", "N CASCADE", "N PRISM", "N VECTOR"};
 static const char *const N_MOUT[] = {"KEYS", "SEQ"};
 static const char *const N_MIN[] = {"NOTES", "CLOCK", "CH 1", "CH 2", "CH 3", "CH 4", "CH 5", "CH 6", "CH 7", "CH 8", "CH 9",
                                      "CH 10", "CH 11", "CH 12", "CH 13", "CH 14", "CH 15", "CH 16"};  /* G_ROUTE: MIDI in, notes and clock, the clock only, or (2.6) one channel only, on the selected track (seq.c) */    /* G_MIDI: what goes to MIDI OUT (seq.c seq_out_on) */
@@ -63,7 +65,7 @@ static const char *const N_NOTE[] = {"C", "C#", "D", "D#", "E", "F", "F#", "G", 
 static const char *const N_DASH[] = {"--"};
 static const char *const N_SYNC[] = {"INT", "USB", "TRS"};   /* G_SYNC: the tempo and PLAY / STOP from (seq.c mclk) */
 static const char *const N_GO[] = {"--", "GO"};
-static const char *const N_SLCR[] = {"OFF", "GATE", "STUT"};             /* SL_OFF .. SL_STUT (slicer.c) */
+static const char *const N_SLCR[] = {"OFF", "GATE", "STUT", "PUMP", "TRANCE", "CHOP", "PULSE", "FADE", "DUCK", "RISE"};
 static const char *const N_SLDIV[] = {"1/8", "1/16", "1/32", "8T", "16T", "32T"};   /* SL_DEN */
 static const char *const N_CHORD[] = {"OFF", "TRIAD", "7TH", "9TH", "SUS4", "POWER"};   /* seq.c CHORD_DEG */
 static const char *const N_ROLL[] = {"1/8", "1/16", "1/32", "32T", "1/64"};   /* seq.c ROLL_DEN */
@@ -184,7 +186,7 @@ static const param_desc_t GP[G_COUNT] = {
     [G_ENGGO] = PE("SET", N_GO, 0),
     [G_CLRSEQ] = PE("CLRSQ", N_GO, 0),
     [G_INITSND] = PE("INIT", N_GO, 0),
-    [G_DRCH] = PE("CH4", N_MCH, 10),                  /* GM drum part (track 4) MIDI channel, 0 = OFF (2.6: as GLO > MIDI's CH1..3) */
+    [G_DRCH] = PE("CH5", N_MCH, 10),                  /* GM drum part (track 5) MIDI channel, 0 = OFF (2.6: as GLO > MIDI's CH1..3) */
     [G_DRLVL] = PD("LVL", F_INT, 0, 127, 100),
     [G_DRREV] = PD("REV", F_INT, 0, 127, 16),
     [G_DUST] = PD("DUST", F_PCT, 0, 127, 0),
@@ -196,6 +198,8 @@ static const param_desc_t GP[G_COUNT] = {
     [G_CH1] = PE("CH1", N_MCH, 1),                /* 2.6, GLO > MIDI: synth track 1's channel, in and out (OFF: */
     [G_CH2] = PE("CH2", N_MCH, 2),                /* no MIDI in; out on its old one) */
     [G_CH3] = PE("CH3", N_MCH, 3),
+    [G_CH4] = PE("CH4", N_MCH, 4),
+    [G_CLICKLVL] = PD("CLICK", F_INT, 0, 127, 100),
     [G_CHOTH] = PE("OTHER", N_MOTH, 0),           /* the channels no track has: SEL the selected track, OFF none */
     [G_TXSRC] = PE("SRC", N_TXSRC, 0),            /* 2.6, GLO > TEXTURE: the bed under the mix (OFF: none) */
     [G_TXLVL] = PD("LEVEL", F_PCT, 0, 127, 64),
@@ -212,6 +216,7 @@ static const param_desc_t GP[G_COUNT] = {
 };
 
 static const param_desc_t DRUM_KIT_DESC = PE("KIT", DRUM_KIT_NAMES, 0);
+static const param_desc_t DRUM_LOCK_DESC = PE("KIT LOCK", N_ONOFF, 1);
 /* the INSERT's A B C as its TYPE means them (TP's ranges and defaults): the drives DRIVE TONE LEVEL, CRUSH BITS RATE
  * LPF, the swept ones RATE DEPTH FDBK; OFF TP's own */
 #define PU(l, f, df, n, u) {l, f, 0, 127, df, n, u}
@@ -238,12 +243,22 @@ static const param_desc_t ESYNC_DESC[3] = {   /* ATK DEC REL with ENV SYNC on: t
     {"REL", F_INT, 0, 127, 60, ESYNC_NAMES, 0},
 };
 
+/* Engines with their own envelopes normally ignore the track ADSR.  Reuse the
+ * otherwise inert ENV SYNC switch as an explicit, optional output envelope.
+ * OFF is a complete bypass, preserving every original patch unchanged. */
+static const param_desc_t ENV_OVR_DESC = {"ENV OVR", F_ENUM, 0, 1, 0, N_ONOFF, 0};
+static const param_desc_t ENV_DEST_DESC = {"ENV DEST", F_ENUM, 0, 1, 0, N_ONOFF, 0};
+
 static const param_desc_t *track_desc(const track_t *t, uint32_t id)
 {
+    uint32_t ownenv = ENGINES[t->eng_req % NENGINES]->ownenv;
     if(is_drum(t) && id==P_E0) return &DRUM_KIT_DESC;
+    if(is_drum(t) && id==P_E1) return &DRUM_LOCK_DESC;
     if (id >= P_IA && id <= P_IC)                     /* the INSERT's values as its TYPE names them */
         return ins_desc(t->p[P_ITYPE], id - P_IA);
-    if (t->p[P_ESYNC] && (id == P_ATK || id == P_DEC || id == P_REL))   /* ENV SYNC: note values */
+    if (ownenv && id == P_ESYNC)
+        return &ENV_OVR_DESC;
+    if (!ownenv && t->p[P_ESYNC] && (id == P_ATK || id == P_DEC || id == P_REL))   /* ENV SYNC: note values */
         return &ESYNC_DESC[id == P_ATK ? 0 : id == P_DEC ? 1 : 2];
     if (id >= P_E0 && id <= P_E7) {                   /* the engine asked for (t->engine follows after a fade) */
         const engine_t *e = ENGINES[t->eng_req % NENGINES];
@@ -428,12 +443,11 @@ static const page_t PAGES[] = {
     {"GLOBAL", FAM_GLO, SC_GLOBAL, GR_NONE, {G_BPM, G_SWING, G_CLOCK, G_TUNE}},
     {"MASTER", FAM_GLO, SC_GLOBAL, GR_NONE, {G_DUST, G_DUCK, G_FILT, G_ROLL}},
     {"SYSTEM", FAM_GLO, SC_GLOBAL, GR_NONE, {G_MIDI, G_SYNC, G_ROUTE, G_INFO}},
-    {"DRUMS", FAM_GLO, SC_GLOBAL, GR_NONE, {G_DRCH, G_DRLVL, G_DRREV, G_DRDLY}},   /* GM kit on MIDI ch 10 */
-    {"MIDI", FAM_GLO, SC_GLOBAL, GR_NONE, {G_CH1, G_CH2, G_CH3, G_DRCH}},   /* 2.6: each track's channel, the drums' too */
-    {"MIDI 2", FAM_GLO, SC_GLOBAL, GR_NONE, {G_ROUTE, G_CHOTH, G_MIDI, G_BEND}},   /* 2.6: IN, OTHER, OUT, BEND: every MIDI
-                                                                           * setting in these two pages (IN and OUT on
-                                                                           * SYSTEM too, the drums' channel on DRUMS) */
-    {"MIDI 3", FAM_GLO, SC_GLOBAL, GR_NONE, {G_FXCH, G_DRMAP, G_RMCH, G_CLKOUT}},   /* 2.7: the punch-in FX over MIDI */
+    {"DRUMS", FAM_GLO, SC_GLOBAL, GR_NONE, {G_CLICKLVL, G_DRLVL, G_DRREV, G_DRDLY}},
+    {"MIDI", FAM_GLO, SC_GLOBAL, GR_NONE, {G_CH1, G_CH2, G_CH3, G_CH4}},
+    {"MIDI 2", FAM_GLO, SC_GLOBAL, GR_NONE, {G_DRCH, G_ROUTE, G_CHOTH, G_MIDI}},
+    {"MIDI 3", FAM_GLO, SC_GLOBAL, GR_NONE, {G_BEND, 0xFF, 0xFF, 0xFF}},
+    {"MIDI 4", FAM_GLO, SC_GLOBAL, GR_NONE, {G_FXCH, G_DRMAP, G_RMCH, G_CLKOUT}},   /* 2.7: the punch-in FX over MIDI */
     {"TEXTURE", FAM_GLO, SC_GLOBAL, GR_NONE, {G_TXSRC, G_TXLVL, G_TXTONE, G_TXMOVE}},   /* 2.6: the bed under the mix */
     {"TEXTURE 2", FAM_GLO, SC_GLOBAL, GR_NONE, {G_TXRATE, G_TXWHEN, G_TXDUCK, 0xFF}},
     {"PRESETS", FAM_SAVE, SC_GLOBAL, GR_BROWSE, {0xFF, 0xFF, 0xFF, 0xFF}},   /* browser: PRESETS knob / KNOB 1 */
@@ -460,17 +474,39 @@ static int page_for_drum(const page_t *pg)
     if (pg->scope == SC_GLOBAL)
         return pg->graph != GR_BROWSE && pg->graph != GR_USER;
     return pg->scope != SC_ENGINE && (pg->scope != SC_TRACK || pg->fam == FAM_SEQ || pg->graph == GR_SLCR ||
-                                      pg->graph == GR_INS);
+                                      pg->graph == GR_INS || (pg->fam == FAM_FX && pg->id[0] == P_TFLT));
 }
 /* a page the buttons and SELECT reach on the selected track: EDIT > FILTER (TYPE) on ANALOG only */
 static int page_shown(const page_t *pg)
 {
+    /* The synth ADSR and both primary LFO pages have no audio path on the
+     * dedicated DRUM part.  Do not expose inert inherited pages there; every
+     * usable drum page remains available. */
+    if (is_drum(TSEL) && pg->fam == FAM_ENV && pg->graph == GR_ADSR)
+        return 0;
+    if (is_drum(TSEL) && pg->fam == FAM_LFO && pg->graph == GR_LFO)
+        return 0;
     return pg->id[0] != P_FTYPE || (!is_drum(TSEL) && TSEL->eng_req % NENGINES == 0u);
 }
 
 static const param_desc_t *page_desc(const page_t *pg, uint32_t slot, int16_t **valp)
 {
     uint32_t id = pg->id[slot];
+    /* Own-envelope engines use the first ENV page directly.  Its controls
+     * live outside p[] so a preset's normal ADSR stays completely unchanged. */
+    if (pg->fam == FAM_ENV && pg->graph == GR_ADSR &&
+        ENGINES[TSEL->eng_req % NENGINES]->ownenv) {
+        if (slot == 0u) { *valp = &TSEL->env_ovr_on; return &ENV_OVR_DESC; }
+        if (slot == 1u) { *valp = &TSEL->env_ovr_atk; return &TP[P_ATK]; }
+        if (slot == 2u) { *valp = &TSEL->env_ovr_rel; return &TP[P_REL]; }
+        *valp = 0;
+        return 0;
+    }
+    if (pg->fam == FAM_ENV && pg->title[4] == 'D' && id == P_ESYNC &&
+        ENGINES[TSEL->eng_req % NENGINES]->ownenv) {
+        *valp = &TSEL->env_dest_on;
+        return &ENV_DEST_DESC;
+    }
     if (id == 0xFFu || (is_drum(TSEL) && (!page_for_drum(pg) || (pg->scope == SC_GLOBAL && id == G_INITSND)))) {
         *valp = 0;
         return 0;

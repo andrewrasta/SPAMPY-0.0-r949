@@ -103,15 +103,19 @@ static int32_t p5_value(const uint8_t *p,uint32_t k) { return p[k]>127u?127:p[k]
 #define P5_ENV_END (1.0f / 1024.0f)   /* about -60 dB */
 /* Linear attack, exponential decay/release; the SSM filter envelope uses
  * its measured linear decay. Float avoids an integer floor in quiet tails. */
+/* The optional override receives the same 0..127 time values shown by the
+ * normal DIGITAL ADSR page.  Negative values leave the patch untouched. */
 static float p5_env_tick(p5_env_t *e, int gate, const uint8_t *p,
-                        uint32_t a, uint32_t d, uint32_t s, uint32_t r, int32_t variation, const uint8_t *value, int ssm)
+                        uint32_t a, uint32_t d, uint32_t s, uint32_t r, int32_t variation, const uint8_t *value, int ssm,
+                        int32_t override_atk, int32_t override_rel)
 {
     if (!gate && e->stage != 0u) e->stage = 3;
     float target = (float)value[s] * (1.0f / 127.0f);
     float scale = 1.0f + (float)variation * (1.0f / 32768.0f);
-    uint32_t rel = p[P5_RELEASE_ON] ? value[r] : 16u;
+    uint32_t atk = override_atk >= 0 ? (uint32_t)override_atk : value[a];
+    uint32_t rel = override_rel >= 0 ? (uint32_t)override_rel : (p[P5_RELEASE_ON] ? value[r] : 16u);
     if (e->stage == 1u) {
-        e->value += P5_ENV_ATK[value[a]] * scale;
+        e->value += P5_ENV_ATK[atk] * scale;
         if (e->value >= 1.0f) { e->value = 1.0f; e->stage = 2; }
     } else if (ssm && e->stage >= 2u) {
         float step = P5_ENV_SSM[e->stage == 2u ? value[d] : rel] * scale;
@@ -471,8 +475,13 @@ static void p5_render(track_t *t, voice_t *v, int32_t *out, uint32_t n, const vm
     const uint8_t *q=part->value;
     float f0=s->filter_prev, a0=s->amp_prev;
     int curtis=!!p[P5_FILTER_REV];
-    float f1=p5_env_tick(&s->filter,v->gate,p,P5_ATTACK_FILTER,P5_DECAY_FILTER,P5_SUSTAIN_FILTER,P5_RELEASE_FILTER,s->env_drift,q,!curtis);
-    float a1=p5_env_tick(&s->amp,v->gate,p,P5_ATTACK_AMP,P5_DECAY_AMP,P5_SUSTAIN_AMP,P5_RELEASE_AMP,s->env_drift,q,0);
+    /* Align cutoff and amplitude tails under ENV OVR, avoiding a small
+     * note-off discontinuity from an unusually short factory filter release. */
+    float f1=p5_env_tick(&s->filter,v->gate,p,P5_ATTACK_FILTER,P5_DECAY_FILTER,P5_SUSTAIN_FILTER,P5_RELEASE_FILTER,s->env_drift,q,!curtis,-1,
+                         t->env_ovr_on ? clamp(t->env_ovr_rel,0,127) : -1);
+    float a1=p5_env_tick(&s->amp,v->gate,p,P5_ATTACK_AMP,P5_DECAY_AMP,P5_SUSTAIN_AMP,P5_RELEASE_AMP,s->env_drift,q,0,
+                         t->env_ovr_on ? clamp(t->env_ovr_atk,0,127) : -1,
+                         t->env_ovr_on ? clamp(t->env_ovr_rel,0,127) : -1);
     s->filter_prev=f1; s->amp_prev=a1;
     int32_t glide=0;
     if(p[P5_GLIDE]){
@@ -584,6 +593,6 @@ static const engine_t ENG_PROPHET={
            {"PWA",F_INT,-63,63,0,0,0},{"PWB",F_INT,-63,63,0,0,0},
            {"MIXA",F_INT,-63,63,0,0,0},{"PATCH",F_ENUM,0,43,0,P5_NAMES,0}},
     .presets=P5_PRESETS,.npresets=41,.fil_page=-1,.poly=P5_POLY,.ownenv=1,
-    .note_on=p5_note_on,.render=p5_render,.done=p5_done,.block=p5_block,
+    .note_on=p5_note_on,.render=p5_render,.done=p5_done,.block=p5_block,.env_source=p5_env_source,
     .color=0xF81F,.macro={P_E0,P_E1,P_E4,P_E5}
 };

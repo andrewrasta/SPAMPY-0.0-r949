@@ -189,6 +189,24 @@ UI_SMALL static int up_parse(const uint8_t *a, uint32_t na, up_rec_t *r, uint32_
  * magic constant: the assertion above makes it impossible for a future sound
  * parameter to overwrite the identity used to restore the original. */
 #define UP_SOURCE_PARAM P_COUNT
+/* The upper five bits of each flags byte are unused by the saved 16-step
+ * pattern.  Use three of them as a compact 15-bit ENV OVR payload:
+ * ENV OVR ON (1 bit), Attack (7 bits), Release (7 bits), and the independent
+ * ENV DEST ON bit in flags[3]. */
+UI_SMALL static uint16_t up_env_get(const up_rec_t *r)
+{
+    return (uint16_t)(((r->flags[0] >> 3) & 31u) |
+                      (((r->flags[1] >> 3) & 31u) << 5) |
+                      (((r->flags[2] >> 3) & 31u) << 10));
+}
+UI_SMALL static void up_env_put(up_rec_t *r, int32_t on, int32_t atk, int32_t rel, int32_t dest)
+{
+    uint16_t v = (uint16_t)((on & 1) | ((atk & 127) << 1) | ((rel & 127) << 8));
+    r->flags[0] = (uint8_t)((r->flags[0] & 7u) | ((v & 31u) << 3));
+    r->flags[1] = (uint8_t)((r->flags[1] & 7u) | (((v >> 5) & 31u) << 3));
+    r->flags[2] = (uint8_t)((r->flags[2] & 7u) | (((v >> 10) & 31u) << 3));
+    r->flags[3] = (uint8_t)((r->flags[3] & (uint8_t)~8u) | ((dest & 1) << 3));
+}
 UI_SMALL static uint32_t up_source_bank(uint32_t k)
 {
     uint32_t v = up_used(k) ? (uint16_t)up_rec(k)->p[UP_SOURCE_PARAM] : 0u;
@@ -304,6 +322,7 @@ UI_SMALL static int up_store(uint32_t k, const char *name)
     for (i = 0; i < P_COUNT; i++)
         r.p[i] = TSEL->p[i];
     up_pat_from(&r, TSEL->step);
+    up_env_put(&r, TSEL->env_ovr_on, TSEL->env_ovr_atk, TSEL->env_ovr_rel, TSEL->env_dest_on);
     return up_put(k, &r);
 }
 
@@ -334,6 +353,13 @@ UI_SMALL static int up_load_to(track_t *t, uint32_t k)       /* user preset k in
     t->eng_req = r->engine;
     for (i = 0; i < P_COUNT; i++)
         t->p[i] = v[i];
+    /* A red-dot copy restores its optional envelope settings.  Old copies
+     * have those spare flag bits clear, which safely means OFF. */
+    { uint16_t env = up_env_get(r);
+      t->env_ovr_on = ENGINES[t->eng_req % NENGINES]->ownenv ? (int16_t)(env & 1u) : 0;
+      t->env_ovr_atk = (int16_t)((env >> 1) & 127u);
+      t->env_ovr_rel = (int16_t)((env >> 8) & 127u);
+      t->env_dest_on = ENGINES[t->eng_req % NENGINES]->ownenv ? (int16_t)((r->flags[3] >> 3) & 1u) : 0; }
     t->preset = 0;
     fm1_irq_on();
     fm6_track_loaded(t);                                /* FM6: a user preset holds the PTCH and the macros */

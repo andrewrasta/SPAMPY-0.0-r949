@@ -24,7 +24,8 @@
 #ifndef UI_SMALL                 /* (2.7) compiled for size: not the audio path (gfx.c UI_SMALL); the host tests: nothing */
 #define UI_SMALL
 #endif
-#define PROJ_MAGIC 0x46554E36u                 /* "FUN6": format 5 + the 2.6 parameters, nudge and condition in a byte */
+#define PROJ_MAGIC 0x46554E37u                 /* "FUN7": format 6 + the source kit of every locked drum hit */
+#define PROJ_MAGIC_V6 0x46554E36u              /* "FUN6": previous project format */
 #define PROJ_MAGIC_V5 0x46554E35u              /* "FUN5": format 4 + per-step nudge, parameter locks, fill conditions (SLOOP 2.4) */
 #define PROJ_MAGIC_V4 0x46554E34u              /* "FUN4": four tracks, P_COUNT parameters each, 10-byte steps; read only */
 #define PROJ_MAGIC_V3 0x46554E33u              /* "FUN3": SLOOP 1.x; read only */
@@ -39,7 +40,7 @@
 #define PROJ_NG 32u                            /* the globals of formats 4 and 5 (G_COUNT until 2.4). SLOOP 2.5's
                                                 * G_DRDLY rides in the byte after sel (0 in older projects: off),
                                                 * so the format and its size do not change */
-_Static_assert(G_DRDLY == PROJ_NG && G_TXSRC == PROJ_NG + 5u && G_COUNT == G_CLKOUT + 1u,
+_Static_assert(G_DRDLY == PROJ_NG && G_TXSRC == PROJ_NG + 5u && G_CLICKLVL == G_CH4 + 1u && G_COUNT == G_CLICKLVL + 1u,
                "the globals a project holds, then G_DRDLY (then 2.6's GLO > MIDI: settings of the FM-1)");
 #define PROJ_NC6 ((uint32_t)P_ITYPE)           /* format 6: the parameters kept in 16 bits, P_LEVEL .. P_VLEAD (as 5), */
 #define PROJ_NX6 ((uint32_t)(P_E0 - P_ITYPE))  /* the 2.6 ones in a byte (0..127), then P_E0 .. P_E7 */
@@ -61,6 +62,7 @@ typedef struct {
     int16_t g[PROJ_NG];
     uint8_t sel, drdly, rsv[2];                /* the selected track; 2.5: G_DRDLY */
     proj_trk_t t[NTRK];
+    drum_kit_snap_t dkit[NSTEP];                /* KIT LOCK: up to two source kits per drum step */
     uint32_t sum;
 } project_t;
 static int16_t pt_get(const proj_trk_t *t, uint32_t id)   /* p[id] of a stored track */
@@ -472,17 +474,21 @@ UI_SMALL static void proj_capture(project_t *p)        /* what is playing now, a
     p->sel = song.sel;
     p->drdly = (uint8_t)song.g[G_DRDLY];
     proj_tx_put(p);
+    p->g[G_SAVE] = (int16_t)(0x100u | ((uint32_t)song.g[G_CLICKLVL] & 127u));
     for (i = 0; i < NTRK; i++) {
         uint32_t k;
         for (k = 0; k < P_COUNT; k++)
             pt_set(&p->t[i], k, trk[i].p[k]);
         p->t[i].engine = trk[i].eng_req;
-        p->t[i].preset = trk[i].preset;
+        /* Factory logical IDs are below 128.  The high bit preserves the
+         * selected red-dot USER copy without enlarging the project format. */
+        p->t[i].preset = trk[i].user ? (uint8_t)(0x80u | (trk[i].user - 1u)) : trk[i].preset;
         memcpy(p->t[i].step, trk[i].step, sizeof trk[i].step);
         for (k = 0; k < NSTEP; k++)
             pt_set_mf(&p->t[i], k, trk[i].micro[k], (uint32_t)trk[i].fill[k / 4u] >> (2u * (k % 4u)));
         memcpy(p->t[i].lock, trk[i].lock, sizeof trk[i].lock);
     }
+    memcpy(p->dkit, drum_step_kit, sizeof p->dkit);
     drum_tw_put(p);                                     /* (2.7) the drum sounds' TUNE and DECAY */
     p->sum = proj_sum(p);
 }
@@ -508,17 +514,25 @@ static void proj_apply(const project_t *p, int all)
                                                                  * its slot and G_INFO's hold the TEXTURE) */
             song.g[i] = (int16_t)clamp(p->g[i], GP[i].min, GP[i].max);
     song.g[G_DRDLY] = (int16_t)clamp(p->drdly, GP[G_DRDLY].min, GP[G_DRDLY].max);   /* (a load and a section, as REV) */
+    if (all)
+        song.g[G_CLICKLVL] = (p->g[G_SAVE] & 0x100) ? (int16_t)(p->g[G_SAVE] & 127) : GP[G_CLICKLVL].def;
     proj_tx_get(p);                                     /* GLO > TEXTURE (2.6): a load and a section */
     drum_tw_get(p);                                     /* (2.7) the drum sounds' TUNE and DECAY: a load and a section */
+    memcpy(drum_step_kit, p->dkit, sizeof drum_step_kit);
     for (k = 0; k < NTRK; k++) {
         track_t *t = &trk[k];
         const proj_trk_t *s = &p->t[k];
         uint32_t e = k < NPART ? s->engine % NENGINES : 0u;
         t->eng_req = (uint8_t)e;
+        t->env_ovr_on = 0;
+        t->env_ovr_atk = TP[P_ATK].def;
+        t->env_ovr_rel = TP[P_REL].def;
+        t->env_dest_on = 0;
         t->user = 0;                                    /* (no user preset slot is saved) */
         t->lk_n = 0;                                    /* (the locks in force: the values come from the project) */
         for (i = 0; i < P_COUNT; i++) {                 /* every value back inside its range */
             const param_desc_t *d = k == TRK_DRUM && i == P_E0 ? &DRUM_KIT_DESC :   /* the drum kit */
+                                    k == TRK_DRUM && i == P_E1 ? &DRUM_LOCK_DESC :   /* KIT LOCK */
                                     i >= P_E0 && i <= P_E7 ? &ENGINES[e]->edit[i - P_E0] : &TP[i];
             {
                 int32_t value = pt_get(s, i);
@@ -529,7 +543,13 @@ static void proj_apply(const project_t *p, int all)
         if (!(p->rsv[0] & 0x40u) && !t->p[P_AMODE])
             t->p[P_AHOLD] = 0;                          /* (2.7) saved before 2.7: HOLD with the arp OFF did nothing then; it
                                                          * is KBD HOLD now, so it starts OFF (no note held by surprise) */
-        t->preset = (uint8_t)(ENGINES[e]->npresets ? (s->preset == 0xFFu ? 0u : s->preset) % preset_logical_limit(e) : 0u);
+        if (s->preset != 0xFFu && (s->preset & 0x80u)) {
+            uint32_t u = s->preset & 0x7Fu;
+            t->preset = 0;
+            t->user = up_used(u) ? (uint8_t)(u + 1u) : 0u;
+        } else {
+            t->preset = (uint8_t)(ENGINES[e]->npresets ? (s->preset == 0xFFu ? 0u : s->preset) % preset_logical_limit(e) : 0u);
+        }
         memcpy(t->step, s->step, sizeof t->step);
         memset(t->fill, 0, sizeof t->fill);
         for (i = 0; i < NSTEP; i++) {                   /* the nudges and conditions (3 means normal: 0) */
@@ -543,6 +563,7 @@ static void proj_apply(const project_t *p, int all)
             uint32_t id = l->param;
             if (l->step < NSTEP && id < P_COUNT && p_lockable(id)) {
                 const param_desc_t *d = k == TRK_DRUM && id == P_E0 ? &DRUM_KIT_DESC :
+                                        k == TRK_DRUM && id == P_E1 ? &DRUM_LOCK_DESC :
                                         id >= P_E0 && id <= P_E7 ? &ENGINES[e]->edit[id - P_E0] : &TP[id];
                 t->lock[i].step = l->step;
                 t->lock[i].param = (uint8_t)id;
@@ -761,8 +782,6 @@ UI_SMALL static void project_load(uint32_t slot)
 /* ---- the working project, kept in flash by itself: saved when it changed, the transport is stopped,
  * nothing sounds and the panel was not touched for AUTOSAVE_IDLE (a flash erase stops the audio for
  * ~50 ms: never while something plays); loaded at power-on (autosave_resume) */
-#define AUTOSAVE_IDLE 2500u                    /* ms without input */
-#define AUTOSAVE_GAP 20000u                    /* ms between two saves at least */
 static project_t autosave_buf __attribute__((section(".pool")));
 static uint32_t autosave_hash, autosave_ms, autosave_checked;
 
@@ -783,8 +802,7 @@ UI_SMALL static void autosave_tick(void)                /* main loop */
 {
 #if FELUCCA_FLASH
     uint32_t h, now = fm1_ms;
-    if (!flash_ok || song.playing || transport_req || rec_wait || ft_on || ui.menu ||
-        now - ui_input_ms < AUTOSAVE_IDLE || now - autosave_ms < AUTOSAVE_GAP || now - autosave_checked < 1000u)
+    if (!flash_ok || song.playing || transport_req || rec_wait || ft_on || ui.menu)
         return;
     autosave_checked = now;
     proj_capture(&autosave_buf);
@@ -860,7 +878,7 @@ UI_SMALL static void persist_boot(void)                    /* before settings_in
 #if FELUCCA_FLASH
     persist_t p;
     uint32_t f = irq_save();
-    flash_ok = FL_JEDEC_OK(FL_FAR(fl_jedec_ram)());       /* the expected 1 MiB part, else stay RAM-only */
+    flash_ok = FL_JEDEC_OK(FL_FAR(fl_jedec_ram)());
     irq_restore(f);
     if (!flash_ok)
         return;
@@ -950,7 +968,8 @@ UI_SMALL static int project_used(uint32_t slot) { return slot < ARR_SCENES && pr
  * then GLO > MIDI: CH1 CH2 CH3, the drum channel | OTHER << 7, GLO > MIDI 2's BEND, 3 spare. Written only while it is not
  * the default (nothing learned, channels 1 2 3 10, OTHER SEL, BEND 2): else the object is exactly 2.5's. 2.6 test
  * builds wrote 32 (the map) or 36 bytes (and the channels) */
-#define MIDI_PART (2u * ML_N + 8u)
+#define MIDI_PART_OLD (2u * ML_N + 8u)
+#define MIDI_PART (2u * ML_N + 9u)
 _Static_assert(sizeof(persist_t) + sizeof(dsu_bank_t) + MIDI_PART <= ST_PAYLOAD_MAX, "the settings object fits its sector");
 static uint8_t midi_saved[MIDI_PART];
 static uint8_t drch_seed;                           /* a settings object as 2.5 wrote it: the drum channel was the
@@ -967,17 +986,19 @@ UI_SMALL static void midi_part_fill(uint8_t *b)
     b[2u * ML_N + 6u] = (uint8_t)(midi_set[7] | midi_set[9] << 1);   /* (2.7) GLO > MIDI 3: DR MAP, bit 1 CLK OUT (a spare
                                                                       * byte to 2.6) */
     b[2u * ML_N + 7u] = midi_set[8];                /* (2.7) GLO > MIDI 3: REMOTE (the last spare byte) */
+    b[2u * ML_N + 8u] = midi_set[10];               /* SPAMPY: CH4 */
 }
 UI_SMALL static int midi_part_default(const uint8_t *b)
 {
-    static const uint8_t def[10] = MIDI_SET_DEF;
+    static const uint8_t def[11] = MIDI_SET_DEF;
     uint32_t k;
     for (k = 0; k < 2u * ML_N; k++)
         if (b[k])
             return 0;
     return b[2u * ML_N] == def[0] && b[2u * ML_N + 1u] == def[1] && b[2u * ML_N + 2u] == def[2] &&
            b[2u * ML_N + 3u] == (uint8_t)(def[3] | def[4] << 7) && b[2u * ML_N + 4u] == def[5] && b[2u * ML_N + 5u] == def[6] &&
-           b[2u * ML_N + 6u] == (uint8_t)(def[7] | def[9] << 1) && b[2u * ML_N + 7u] == def[8];
+           b[2u * ML_N + 6u] == (uint8_t)(def[7] | def[9] << 1) && b[2u * ML_N + 7u] == def[8] &&
+           b[2u * ML_N + 8u] == def[10];
 }
 /* n: 32 (the map), 36 (and the channels) or MIDI_PART; every entry checked (a CC that learns, a parameter this knows, a
  * channel 0..16, a range 1..12) */
@@ -997,7 +1018,7 @@ UI_SMALL static void midi_part_read(const uint8_t *b, uint32_t n)
         song.g[G_CH1] = midi_set[0], song.g[G_CH2] = midi_set[1], song.g[G_CH3] = midi_set[2];
         song.g[G_DRCH] = midi_set[3], song.g[G_CHOTH] = midi_set[4];
     }
-    if (n >= MIDI_PART) {
+    if (n >= MIDI_PART_OLD) {
         midi_set[5] = (uint8_t)(b[2u * ML_N + 4u] >= 1u && b[2u * ML_N + 4u] <= 12u ? b[2u * ML_N + 4u] : 2u);
         song.g[G_BEND] = midi_set[5];
         midi_set[6] = (uint8_t)(b[2u * ML_N + 5u] <= 16u ? b[2u * ML_N + 5u] : 0u);   /* (2.7) FX CH */
@@ -1008,6 +1029,10 @@ UI_SMALL static void midi_part_read(const uint8_t *b, uint32_t n)
         song.g[G_CLKOUT] = midi_set[9];
         midi_set[8] = (uint8_t)(b[2u * ML_N + 7u] <= 16u ? b[2u * ML_N + 7u] : 0u);   /* (2.7) REMOTE */
         song.g[G_RMCH] = midi_set[8];
+    }
+    if (n >= MIDI_PART) {
+        midi_set[10] = (uint8_t)(b[2u * ML_N + 8u] <= 16u ? b[2u * ML_N + 8u] : 4u);
+        song.g[G_CH4] = midi_set[10];
     }
     fm1_irq_on();
 }
@@ -1041,7 +1066,7 @@ static void dsu_boot(void)                          /* the SYN kits (and the MID
     for (k = 0; k < ML_N; k++)
         ml_tab[k] = 0;
     if (st_current(OBJ_SETTINGS, &h) >= 0 &&
-        (h.len == len || h.len == len + 2u * ML_N || h.len == len + 2u * ML_N + 4u || h.len == len + MIDI_PART) &&
+        (h.len == len || h.len == len + 2u * ML_N || h.len == len + 2u * ML_N + 4u || h.len == len + MIDI_PART_OLD || h.len == len + MIDI_PART) &&
         dsu_valid((const dsu_bank_t *)(st_buf + sizeof(persist_t)))) {
         memcpy(&dsu, st_buf + sizeof(persist_t), sizeof dsu);
         for (k = 0; k < DSU_N; k++)
@@ -1259,9 +1284,9 @@ UI_SMALL static void sections_flush(void)                        /* main loop */
         settings_later = 1;
     }
     {   /* 2.6: GLO > MIDI (CH1 CH2 CH3 OTHER) and GLO > DRUMS > CH: the same */
-        static const uint8_t gid[10] = {G_CH1, G_CH2, G_CH3, G_DRCH, G_CHOTH, G_BEND, G_FXCH, G_DRMAP, G_RMCH, G_CLKOUT};
+        static const uint8_t gid[11] = {G_CH1, G_CH2, G_CH3, G_DRCH, G_CHOTH, G_BEND, G_FXCH, G_DRMAP, G_RMCH, G_CLKOUT, G_CH4};
         uint32_t k;
-        for (k = 0; k < 10u; k++)
+        for (k = 0; k < 11u; k++)
             if ((uint32_t)song.g[gid[k]] != midi_set[k]) {
                 midi_set[k] = (uint8_t)song.g[gid[k]];
                 settings_later = 1;

@@ -12,7 +12,7 @@
  *                                                 (normal, fill only, no fill), OCT- clears its nudge, locks and
  *                                                 condition
  *   SEL   any key: the key of the song     knobs: CHORD  SCALE  KEYS  TRANSPOSE
- *   GLO   keys 1..4 mute, 5..8 solo,       knobs: the levels of tracks 1..4
+ *   GLO   keys 1..5 mute, 6..10 solo,      knobs: levels of tracks 1..4; ALGORITHM: drums
  *         9 fill while held, 10 fill the next bar, the last white key: tap tempo
  *   SAVE  keys 1..4 play section A..D (on the next bar; two or more tapped while SAVE stays held: a chain of
  *         them, looped, each for its pattern's bars), 5..8 store the loop into A..D, 13 loop / song,
@@ -472,6 +472,12 @@ UI_SMALL static void layer_knobs(uint32_t layer)
     uint32_t k;
     int32_t s;
     track_t *t = TSEL;
+    if (layer == LY_MIX && (s = panel_enc(EN_ALGO)) != 0) {
+        song.g[G_DRLVL] = (int16_t)clamp(song.g[G_DRLVL] + accel(EN_ALGO, s, 127), 0, 127);
+        ui.layer_used = 1;
+        ui.hot_col = 4;
+        ui.hot_t = 40;
+    }
     if (layer == LY_STEP && ui.step_held) {              /* a step held: PRESETS the lock's value, ALGORITHM its parameter
                                                           * (neither browses a sound nor selects a track meanwhile) */
         if ((s = panel_enc(EN_PRESET)) != 0) {
@@ -699,9 +705,12 @@ UI_SMALL static void layer_screen_draw(void)
 {
     static uint32_t head, tiles, foot;
     static tile_t tl[PUNCH_NFX];                        /* 16 (the punch layer: 27) */
-    static char v[4][10], sub[24];
+    static char v[5][10], sub[24];
     const char *lab[4] = {"", "", "", ""}, *val[4] = {v[0], v[1], v[2], v[3]};
     int32_t ratio[4] = {-1, -1, -1, -1};
+    const char *mix_val[5] = {v[0], v[1], v[2], v[3], v[4]};
+    const char *mix_lab[5] = {"", "", "", "", ""};
+    int32_t mix_ratio[5] = {-1, -1, -1, -1, -1};
     uint32_t i, layer = ui.layer, sel = song.sel;
     track_t *t = TSEL;
     uint16_t col = TE_COL[sel & 3u];
@@ -710,7 +719,7 @@ UI_SMALL static void layer_screen_draw(void)
         ui.force = 1;
         layer_shown = 1;
     }
-    for (i = 0; i < 4u; i++)
+    for (i = 0; i < 5u; i++)
         v[i][0] = 0;
     memset(tl, 0, sizeof tl);
     for (i = 0; i < 16u; i++) {
@@ -977,12 +986,12 @@ UI_SMALL static void layer_screen_draw(void)
         tl[15].fg = tl[15].bg == C_WHITE ? C_BLACK : C_WHITE;
         str_cpy(tl[14].lab, "tap>", 8);
         tl[14].bg = C_BLACK;
-        for (i = 0; i < 4u; i++) {
+        for (i = 0; i < NTRK; i++) {
             uint32_t lv = trk_level(i);
-            static const char *const L[4] = {"1", "2", "3", "4"};
-            lab[i] = L[i];
+            static const char *const L[5] = {"1", "2", "3", "4", "dr"};
+            mix_lab[i] = L[i];
             fmt_int(v[i], (int32_t)lv * 100 / 127);
-            ratio[i] = (int32_t)lv * 1000 / 127;
+            mix_ratio[i] = (int32_t)lv * 1000 / 127;
         }
         break;
     }
@@ -1040,7 +1049,10 @@ UI_SMALL static void layer_screen_draw(void)
     {   /* (a message shows in the title: the dials stay) */
         uint8_t m = ui.msg_t;
         ui.msg_t = 0;
-        te_dials(184, lab, val, ratio, layer * 7919u, &foot);
+        if (layer == LY_MIX)
+            te_dials5(184, mix_lab, mix_val, mix_ratio, layer * 7919u, &foot);
+        else
+            te_dials(184, lab, val, ratio, layer * 7919u, &foot);
         if (layer == LY_FX && !ui.msg_t) {              /* FX values: neon fuchsia, including OFF 0 0 OFF */
             cv_begin(240, 16, C_BLACK);
             for (i = 0; i < 4u; i++)
@@ -1076,11 +1088,16 @@ UI_SMALL static void hold_screen_draw(void)
         cv_rect(0, 102, 240, 10, RGB(70, 9, 92));
         /* Mountains are laid down first, therefore never cross the progress sun. */
         for (x = 0; x < 240; x += 16) {
-            int32_t peak = 96 - ((x / 16) & 1u) * 12;
-            cv_line(x, 111, x + 8, peak, RGB(54, 23, 112));
-            cv_line(x + 8, peak, x + 16, 111, RGB(54, 23, 112));
+            int32_t peak = 96 - ((x / 16) & 1u) * 12, yy;
+            /* Fuchsia blended with the violet horizon: the same translucent
+             * look of the former band, rather than a solid opaque fill. */
+            for (yy = peak; yy <= 111; yy++) {
+                int32_t half = (yy - peak) * 8 / (111 - peak);
+                cv_line(x + 8 - half, yy, x + 8 + half, yy, RGB(112, 30, 124));
+            }
+            cv_line(x, 111, x + 8, peak, RGB(181, 48, 204));
+            cv_line(x + 8, peak, x + 16, 111, RGB(181, 48, 204));
         }
-        cv_rect(0, 111, 240, 2, RGB(255, 73, 215));
         /* Striped progress sun: its bright lower part rises while REC is held. */
         for (y = -38; y <= 38; y++)
             for (x = -38; x <= 38; x++) {
@@ -1093,13 +1110,33 @@ UI_SMALL static void hold_screen_draw(void)
                 }
             }
         cv_text(120 - text_w(&FONT_L, "clear") / 2, 3, &FONT_L, "clear", RGB(255, 73, 215));
-        te_text_c(120, 106, "hold rec to erase", RGB(0, 245, 255));
+        /* Continue the road upward to the mountain base before the lower
+         * panel takes over: no empty band between scenery and grid. */
+        cv_line(0, 112, 239, 112, RGB(84, 20, 150));
+        cv_line(0, 117, 239, 117, RGB(84, 20, 150));
+        cv_line(0, 123, 239, 123, RGB(84, 20, 150));
+        for (x = 0; x <= 240; x += 24)
+            cv_line(x, 112, x, 123, (x / 24) & 1 ? RGB(0, 170, 240) : RGB(255, 73, 215));
+        /* Caption floats above the road with a fine neon shadow: no opaque
+         * band is left between the mountains and the grid. */
+        te_text_c(121, 103, "hold rec to erase", RGB(255, 73, 215));
+        te_text_c(120, 102, "hold rec to erase", RGB(0, 245, 255));
         cv_blit(0, 0);
         cv_begin(240, 116, RGB(8, 3, 25));
-        for (y = 0; y < 116; y += 13)
-            cv_line(0, y, 239, y, RGB(84, 20, 150));
-        for (x = -120; x <= 360; x += 30)
-            cv_line(120, 0, x, 115, (x / 30) & 1 ? RGB(0, 170, 240) : RGB(255, 73, 215));
+        /* REC's original violet/cyan/fuchsia palette, with the same wide
+         * synthwave road perspective as the OSCILLOSCOPE screen. */
+        cv_line(0, 0, 239, 0, RGB(84, 20, 150));
+        cv_line(0, 5, 239, 5, RGB(84, 20, 150));
+        cv_line(0, 12, 239, 12, RGB(84, 20, 150));
+        cv_line(0, 23, 239, 23, RGB(84, 20, 150));
+        cv_line(0, 39, 239, 39, RGB(84, 20, 150));
+        cv_line(0, 61, 239, 61, RGB(84, 20, 150));
+        cv_line(0, 89, 239, 89, RGB(84, 20, 150));
+        cv_line(0, 115, 239, 115, RGB(84, 20, 150));
+        for (x = 0; x <= 240; x += 24) {
+            int32_t xb = 120 + (x - 120) * 3 / 2;
+            cv_line(x, 0, xb, 115, (x / 24) & 1 ? RGB(0, 170, 240) : RGB(255, 73, 215));
+        }
         str_cpy(b, "track 1", sizeof b);
         b[6] = (char)('1' + ui.hold_trk);
         te_text_c(120, 42, b, C_WHITE);

@@ -25,7 +25,15 @@ static void obv_note_on(track_t*t,voice_t*v){obv_part_t*s=obv_prepare(t);OB_voic
 static void obv_block(track_t*t){obv_part_t*s=obv_prepare(t);for(unsigned b=0;b<2;b++){OB_lfo_tick(&s->state);OB_block_globals(&s->state);s->sub[b]=s->state;}}
 static int obv_done(track_t*t,voice_t*v){OB_voice_t*q=obv_voice(t,v);return !v->gate&&q->OB_ae.OB_stage==OB_E_IDLE;}
 static void obv_render(track_t*t,voice_t*v,int32_t*out,uint32_t n,const vmod_t*m){obv_part_t*s=obv_part((uint32_t)(t-trk)%NPART);OB_voice_t*q=obv_voice(t,v);unsigned card=(uint32_t)(v-t->v)%NVOICE;q->OB_gate=v->gate;q->OB_note=v->note;q->OB_target16=m->pitch16<<12;
- for(unsigned b=0;b<n;b+=OB_CTL){int32_t stereo[2*OB_CTL]={0};OB_part_t*g=&s->sub[b/OB_CTL%2];OB_voice_block(q,card,g);OB_voice_render(q,stereo,g);for(unsigned i=0;i<OB_CTL&&b+i<n;i++){int32_t y=(stereo[2*i]+stereo[2*i+1])/2;int32_t amp=m->amp0+(int32_t)(((int64_t)(m->amp1-m->amp0)*(b+i))/CTL);out[b+i]+=mulq15(y,amp)*VOICE_FS/32768;}}}
+ /* OberVave's native core does not read vmod_t.  Feed its real cutoff and
+  * PWM controls from ENV DEST, without touching the factory patch itself. */
+ int ef=t->env_ovr_on?((m->envq15*t->p[P_ED_FLT])>>7):0;
+ int es=t->env_ovr_on?((m->envq15*t->p[P_ED_SHP])>>7):0;
+ for(unsigned b=0;b<n;b+=OB_CTL){int32_t stereo[2*OB_CTL]={0};OB_part_t h=s->sub[b/OB_CTL%2];OB_patch_t patch=*h.OB_p;h.OB_p=&patch;
+  patch.OB_v[OB_P_CUTOFF]=(uint8_t)clamp((int)patch.OB_v[OB_P_CUTOFF]+(ef>>8),0,127);
+  patch.OB_v[OB_P_LFO_PWM]=(uint8_t)clamp((int)patch.OB_v[OB_P_LFO_PWM]+(es>>8),0,127);
+  h.OB_cut_sm=patch.OB_v[OB_P_CUTOFF]<<8;h.OB_reso_sm=patch.OB_v[OB_P_RESO]<<8;OB_block_globals(&h);
+  OB_voice_block(q,card,&h);OB_voice_render(q,stereo,&h);for(unsigned i=0;i<OB_CTL&&b+i<n;i++){int32_t y=(stereo[2*i]+stereo[2*i+1])/2;int32_t amp=m->amp0+(int32_t)(((int64_t)(m->amp1-m->amp0)*(b+i))/CTL);out[b+i]+=mulq15(y,amp)*VOICE_FS/32768;}}}
 static const char*const OB_NAMES[]={"UNISON LD","UNISON LD","PWM STRING","SWEEP PAD","UNISON LD","UNISON LD","UNISON LD","UNISON LD","NEON PAD","UNISON LD","UNISON LD","DREAM ARP","BIG BRASS","HORN SECT","WARM PAD","DARK PAD","AIR CHOIR","SLOW SWEEP","GHOST PAD","OB ENSEMBLE","TAPE KEYS","PWM LEAD"};
 static const preset_t OB_PRESETS[]={
 {"UNISON LD",{0,0,0,0,0,0,0,1},{0,0,127,0},0,0,FX(0,0,30,25),ARP(0,2,1,65),XP(P_ALLOC+1,1,P_VOICE+1,3,P_DETUNE+1,0)},

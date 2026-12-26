@@ -21,14 +21,11 @@ static inline int32_t soft_knee(int32_t y, int32_t k)   /* linear up to k, then 
 #include "eng_phase.c"
 #include "eng_lofi.c"
 #include "eng_sample.c"
-#include "eng_formant.c"
 #include "eng_trio.c"
-#include "eng_drawbar.c"
 #include "eng_fm6.c"            /* FM6: 6-operator FM, msfa ported (fm6_core.c, Apache-2.0); SLOOP 2.4 */
 
 #include "eng_prophet.c"
 #include "eng_cz.c"
-#include "eng_sid.c"
 #include "eng_obervave.c"
 #include "eng_wavetable.c"
 #include "eng_drone.c"
@@ -36,9 +33,7 @@ static inline int32_t soft_knee(int32_t y, int32_t k)   /* linear up to k, then 
 typedef union {
     p5_part_t prophet;
     cz_part_t cz;
-    sid_part_t sid;
     obv_part_t obervave;
-    drw_part_t drawbar;                  /* eng_drawbar.c: the part's wheels, percussion and rotary (sloop-lab) */
     fm6_part_t fm6;                      /* eng_fm6.c: six notes and the operator buses */
 } eng_arena_t;
 static eng_arena_t eng_arena[NPART] __attribute__((section(".pool")));
@@ -68,8 +63,6 @@ static void *eng_arena_of(const track_t *t, uint32_t eng)
 static p5_part_t *p5_part(uint32_t part) {return part<NPART ? eng_arena_of(&trk[part],ENGI_PROPHET):0;}
 
 static cz_part_t *cz_part(uint32_t p){return eng_arena_of(&trk[p%NPART],ENGI_CZ);}
-static sid_part_t *sid_part(uint32_t p){return eng_arena_of(&trk[p%NPART],ENGI_SID);}
-
 static obv_part_t *obv_part(uint32_t p){return eng_arena_of(&trk[p%NPART],ENGI_OBERVAVE);}
 
 #if FELUCCA_SLICE
@@ -77,7 +70,8 @@ static obv_part_t *obv_part(uint32_t p){return eng_arena_of(&trk[p%NPART],ENGI_O
 #endif
 
 static const engine_t *const ENGINES[NENGINES] = {&ENG_ANALOG, &ENG_DIGITAL, &ENG_PHASE, &ENG_LOFI, &ENG_SAMPLE,
-                                                    &ENG_FORMANT, &ENG_TRIO, &ENG_DRAWBAR,   /* 7: ENGI_DRAWBAR (eng_drawbar.c) */
+                                                    &ENG_WAVETABLE, /* 5: VOICE/FORMANT removed; retain ID for old projects */
+                                                    &ENG_TRIO, &ENG_WAVETABLE, /* 7: WHEEL/DRAWBAR removed; retain ID for old projects */
                                                     &ENG_WAVETABLE, /* MORPH replaces the removed NOISE engine */
                                                     &ENG_FM6,    /* 9 (ENGI_FM6): always; SLICE after it (core.h) */
                                                     &ENG_WAVETABLE, &ENG_WAVETABLE, /* reserved engine IDs */
@@ -86,7 +80,8 @@ static const engine_t *const ENGINES[NENGINES] = {&ENG_ANALOG, &ENG_DIGITAL, &EN
 #else
     &ENG_WAVETABLE, /* reserved SLICE ID */
 #endif
-    &ENG_PROPHET,&ENG_CZ,&ENG_SID,&ENG_OBERVAVE,&ENG_WAVETABLE,&ENG_DRONE,
+    &ENG_PROPHET,&ENG_CZ,&ENG_WAVETABLE, /* 15: SID removed; retain ID for old projects */
+    &ENG_OBERVAVE,&ENG_WAVETABLE,&ENG_DRONE,
 };
 _Static_assert(ENGI_FM6 == 9u, "ENGINES[ENGI_FM6] is FM6");
 
@@ -113,7 +108,7 @@ static const uint8_t PRESET_MAP[NENGINES][128] = {
 {0,1,2,3,4,5,6,7,8,9,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255}
 };
 
-static const uint8_t PRESET_COMPACT_N[NENGINES] = {26,24,6,5,3,5,14,3,0,22,0,13,0,41,4,2,15,10,8};
+static const uint8_t PRESET_COMPACT_N[NENGINES] = {26,24,6,5,4,0,14,3,0,22,0,13,0,41,4,0,15,10,8};
 
 static uint32_t preset_logical_limit(uint32_t e)
 {
@@ -125,7 +120,7 @@ static uint32_t preset_logical_limit(uint32_t e)
     case 3u: return 38u;  /* LOFI */
     case 5u: return 38u;  /* FORMANT */
     case 6u: return 44u;  /* TRIO */
-    case 7u: return 40u;  /* DRAWBAR */
+    case 7u: return 0u;   /* removed WHEEL/DRAWBAR */
     case ENGI_FM6: return 53u; /* five retained local FM6 sounds + 17 original FM-1 voices */
     case ENGI_NOISE: return 13u;  /* MORPH: thirteen compact wavetable presets */
     default: return 32u;
@@ -135,6 +130,13 @@ static const preset_t *preset_data(uint32_t e, uint32_t logical)
 {
     uint32_t k;
     if (e >= NENGINES || logical >= 128u) return 0;
+    /* SAMPLE has four compact presets but keeps these stable logical slots. */
+    if (e == 4u) {
+        if (logical == 0u) return &ENGINES[e]->presets[2]; /* GRAND PNO */
+        if (logical == 2u) return &ENGINES[e]->presets[0]; /* VIBES */
+        if (logical == 5u) return &ENGINES[e]->presets[1]; /* LOFI FLUTE */
+        if (logical == 8u) return &ENGINES[e]->presets[3]; /* DUSTY PNO */
+    }
     if (e == 0u && logical >= 44u && logical < 46u)
         return &ENGINES[e]->presets[logical - 22u];
     if (e == 0u && logical >= 46u && logical < 48u)

@@ -47,11 +47,11 @@ SDK_SHA256 = {
     "cfg/eq_cfg_hw.bin": "41167491bffed4651750719c973d2758adeb9021a5670d02d6a53c85ed80ea7d",
 }
 
-PRODUCT = "FM-1_949"                # r948 plus centered pause text in Neon Pang and Neon Bubbles
+PRODUCT = "FM-1_036"                # r1007 + Oscilloscope SPAMPY 1.0 title
 BOARD = "fm1"
 MODEL = "pro"
 SMK_MODELS = {"pro": ("SMK-37 Pro", "", "0"), "elite": ("SMK-37 Elite", "-elite", "1"), "mke": ("MKE-P37", "-mke", "2")}
-VERSION = "0.0"
+VERSION = "2.0"
 
 
 def toolchain():
@@ -359,15 +359,16 @@ def main():
         # Every delivery must carry a new OTA identity.  The FM-1 rejects an
         # update whose identity equals the firmware already installed, even
         # when its version text and payload are newer.
+        # New package identity for this 1.3 delivery.  This is deliberately
+        # separate from the user-visible firmware version: the FM-1 installer
+        # otherwise refuses a corrected build when it sees the old identity.
         if BOARD == "smk37":
             prefix, suf, _ = SMK_MODELS[MODEL]
             PRODUCT = f"{prefix}_989"
             name = f"spampy-smk37{suf}-{a.release}.fwsc"
         else:
-            PRODUCT = "FM-1_989"
+            PRODUCT = "FM-1_088"
             name = f"spampy-{a.release}.fwsc"
-        # The suffix distinguishes the downloaded test file only.  Keeping it
-        # out of ABOUT prevents a long string from overflowing the FM-1 LCD.
         VERSION = "SPAMPY " + m.group(1) + "." + m.group(2)
     fm1pkg_make.SDK = a.sdk
     for rel, sha in SDK_SHA256.items():          # fail early without the SDK
@@ -378,7 +379,7 @@ def main():
         gen, ldr = ex.submit(generate), ex.submit(build_loader)
         gen.result()
         ota = ldr.result()
-    shutil.copyfile(SRC / 'synthwave_miami.h', GEN / 'sloop_logo.h')
+    shutil.copyfile(FW / 'src' / 'synthwave_miami.h', GEN / 'sloop_logo.h')
     try:
         img, syms, dis, rt = build_app()
     except SystemExit:

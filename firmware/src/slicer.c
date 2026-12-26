@@ -3,7 +3,7 @@
 /* SLICER: a per-track insert, a tempo-synced 16-step gate / stutter. It works on the track's dry
  * mono signal after DIST and before LEVEL / PAN / the sends (fx.c mix_part), so the sends follow
  * the chopped sound; on the drum track before its pan and its reverb and delay sends (slicer_drums).
- *   P_SLCR    OFF / GATE / STUT
+ *   P_SLCR    OFF / GATE / STUT plus SPAMPY's synthwave / trance modes
  *   P_SLPAT   one of SL_NPAT patterns of 16 steps ('x' live / open, '.' gated / repeated)
  *   P_SLRATE  the step: 1/8, 1/16, 1/32, 8T, 16T, 32T
  *   P_SLDEPTH GATE: how far a '.' step closes (100 % = silent); STUT: the level of the repeat
@@ -23,7 +23,7 @@
 #define SL_RAMP_LOG2 7
 #define SL_RAMP (1 << SL_RAMP_LOG2)     /* 128 samples, 2.9 ms */
 #define SL_SLOPE (32768 / SL_RAMP)
-enum { SL_OFF, SL_GATE, SL_STUT };      /* P_SLCR (params.c N_SLCR) */
+enum { SL_OFF, SL_GATE, SL_STUT, SL_PUMP, SL_TRANCE, SL_CHOP, SL_PULSE, SL_FADE, SL_DUCK, SL_RISE };
 
 /* bit k = step k: 1 = 'x' (open / live), 0 = '.' (closed / repeat) */
 static const uint16_t SL_PAT[SL_NPAT] = {
@@ -62,6 +62,26 @@ typedef struct {
 } sl_t;
 static sl_t sl[NTRK];
 static int32_t sl_dbuf[CTL];     /* the drum track's dry mono signal (slicer_drums) */
+
+/* Extra modes are gain shapes only: no buffers, voices or sequencing state are
+ * added.  They therefore keep the original slicer's timing and memory budget. */
+static int32_t sl_neon_closure(uint32_t mode, const sl_t *s, uint32_t at, int32_t depth)
+{
+    uint32_t p = s->len ? at * 256u / s->len : 0u;  /* position inside this step: 0..255 */
+    uint32_t tri = p < 128u ? p : 255u - p;
+    if (p > 255u)
+        p = 255u;
+    switch (mode) {
+    case SL_PUMP:   return s->bit ? 0 : depth * (int32_t)(256u - p) / 256;
+    case SL_TRANCE: return s->bit ? (p > 208u ? depth : 0) : (p > 48u ? depth : 0);
+    case SL_CHOP:   return !s->bit || (p & 32u) ? depth : 0;
+    case SL_PULSE:  return (p < 64u || (p >= 128u && p < 192u)) ? 0 : depth * 3 / 4;
+    case SL_FADE:   return depth * (int32_t)(128u - tri) / 128;
+    case SL_DUCK:   return !s->bit && p > 64u ? depth : 0;
+    case SL_RISE:   return s->bit ? 0 : depth * (int32_t)p / 255;
+    default:        return 0;
+    }
+}
 
 static void slicer_start(uint32_t pos)   /* seq_start: step 0 of every track, pos units in */
 {
@@ -113,7 +133,9 @@ static void sl_seg(const track_t *t, sl_t *s, int16_t *buf, int32_t *b, uint32_t
     for (j = 0; j < m; j++) {
         int32_t x = b[j], y, tg = tc;
         uint32_t left = left0 - j;                  /* samples to the step end, >= 1 */
-        if (left <= (uint32_t)SL_RAMP && tn > tg)
+        if (mode >= SL_PUMP)
+            tg = sl_neon_closure(mode, s, s->pos + j * (uint32_t)song.g[G_BPM], depth);
+        else if (left <= (uint32_t)SL_RAMP && tn > tg)
             tg = tn;                                /* close by the boundary */
         s->gc += clamp(tg - s->gc, -SL_SLOPE, SL_SLOPE);
         s->w += clamp(tw - s->w, -SL_SLOPE, SL_SLOPE);

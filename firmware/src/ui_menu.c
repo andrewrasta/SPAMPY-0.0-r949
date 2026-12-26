@@ -1,25 +1,28 @@
 /* SPDX-License-Identifier: GPL-3.0-only
  * Copyright (C) 2026 Leo Kuroshita (@kurogedelic), Hügelton Instruments */
-/* SLOOP menu (HOME held), in sections as the pages are (2.4): SCREEN (COLOR, ZOOM, KNOB ACCEL (2.7)), LIGHTS (LIGHTS, KEYS, NOTES),
+/* SLOOP menu (HOME held), in sections as the pages are (2.4): SCREEN (ZOOM, KNOB ACCEL (2.7)), LIGHTS (LIGHTS, KEYS, NOTES),
  * AUDIO (LOWCUT, USB AUDIO, USB SERIAL (FELUCCA_CDC builds only), USB RATE (2.7 beta)), SYSTEM (2ND CORE (dualcore), HARDWARE CALIBRATION, LEARN CLEAR (2.6), ABOUT).
  * SELECT goes to the section before / after (stopping at the ends), KNOB 1..4 set the section's settings in order (the knob's colour marks
  * its row), PRESETS moves the cursor; OCT+ steps the cursor's setting round or opens it (CALIBRATION, ABOUT),
  * OCT- closes (from ABOUT: back to the section). */
 /* ------------------------------------------------------------ menu --- */
 /* (2.7: USB SERIAL only in a build with the serial console, FELUCCA_CDC=1: the FM-1's build has none) */
-enum { MI_COLOR, MI_ZOOM, MI_ACCEL, MI_LIGHTS, MI_KEYS, MI_NOTES, MI_LOWCUT, MI_USB,
+enum { MI_ZOOM, MI_ACCEL, MI_LIGHTS, MI_KEYS, MI_NOTES, MI_LOWCUT, MI_USB,
 #if FELUCCA_CDC
        MI_SERIAL,
 #endif
        MI_RATE, MI_CPU1, MI_PANEL, MI_LCLEAR, MI_ABOUT, MI_NEON, MI_RUSH, MI_BLOCKS, MI_COUNT };
-static const char *const MI_NAME[MI_COUNT] = {"COLOR", "ZOOM", "KNOB ACCEL", "LIGHTS", "KEYS", "NOTES", "SPEAKER LOWCUT", "USB AUDIO",
+static const char *const MI_NAME[MI_COUNT] = {"ZOOM", "KNOB ACCEL", "LIGHTS", "KEYS", "NOTES", "SPEAKER LOWCUT", "USB AUDIO",
 #if FELUCCA_CDC
                                               "USB SERIAL",
 #endif
                                               "USB RATE", "2ND CORE", "HARDWARE CALIBRATION", "MIDI LEARN CLEAR", "ABOUT", "NEON ORBIT", "NEON BREAKER", "NEON BLOCKS"};
 enum { MS_SCREEN, MS_LIGHTS, MS_AUDIO, MS_SYSTEM, MS_COUNT };
 static const char *const MS_NAME[MS_COUNT] = {"SCREEN", "LIGHTS", "AUDIO", "SYSTEM"};
-static const uint8_t MS_FIRST[MS_COUNT + 1] = {MI_COLOR, MI_LIGHTS, MI_LOWCUT, MI_CPU1, MI_COUNT};
+/* The five arcade entries are launched only by their HOME shortcuts.  They
+ * must not extend SYSTEM after ABOUT: they have no visible menu rows, yet
+ * PRESET could previously select them off-screen and OCT+ would launch one. */
+static const uint8_t MS_FIRST[MS_COUNT + 1] = {MI_ZOOM, MI_LIGHTS, MI_LOWCUT, MI_CPU1, MI_ABOUT + 1u};
 
 UI_SMALL static int mi_cpu1_have(void)                      /* the second core is running (cpu1.c; the host tests have no cpu1.c) */
 {
@@ -48,16 +51,6 @@ UI_SMALL static const char *mi_value(uint32_t i, uint16_t *c)
 {
     *c = C_HI;
     switch (i) {
-    case MI_COLOR:                                    /* (2.7) your theme, by its name */
-        if (theme_shown()) {
-            static char b[9];
-            uint32_t k;
-            for (k = 0; k < 8u && theme.name[k]; k++)
-                b[k] = theme.name[k];
-            b[k] = 0;
-            return k ? b : "MY THEME";
-        }
-        return PALETTES[settings.palette % NPALETTES].name;
     case MI_ZOOM: return settings.zoom ? "ON" : "OFF";
     case MI_ACCEL: return knob_accel_off ? "OFF" : "ON";   /* (2.7) the knobs speed up with a fast turn */
     case MI_LIGHTS: return LIGHTS_NAME[lights_lvl % LIGHTS_N];
@@ -124,29 +117,10 @@ UI_SMALL static void draw_menu(void)
         cv_oy = pass ? -124 : 0;
         if (ui.menu == 2) {
             cv_text(4, 4, &FONT_L, "SPAMPY", C_WHITE);
-            cv_text(4, 36, &FONT_TINY, "CUSTOM FIRMWARE 0.0", RGB(255, 73, 215));
-            cv_text(4, 54, &FONT_TINY, FELUCCA_VERSION, C_HI);
-            cv_text(236 - text_w(&FONT_TINY, "OCT 19 2026"), 54, &FONT_TINY, "OCT 19 2026", C_GRAY);
-            cv_text(cv_text(4, 72, &FONT_TINY, "LEO KUROSHITA", C_HI) + 8, 72, &FONT_TINY, "@KUROGEDELIC", C_AMB);
-            cv_text(4, 88, &FONT_TINY, "H\xDCGELTON INSTRUMENTS", C_HI);   /* Latin-1 U-umlaut */
-            cv_text(4, 104, &FONT_TINY, "HUGELTON.COM", C_AMB);
-#if FELUCCA_CPU1
-            {
-                char sv[12];
-                cpu1_supplies(sv);                  /* (2.7) SYSVDD, VDC14 now: 1.38V 1.60V (fm1_sys.h) */
-                cv_text(236 - text_w(&FONT_TINY, sv), 104, &FONT_TINY, sv, C_GRAY);
-            }
-#endif
-            cv_text(4, 119, &FONT_TINY, "GPL-3.0, NO WARRANTY", C_HI);
-#if FELUCCA_CPU1                                    /* (the host tests include this file without cpu1.c) */
-            cv_text(236 - text_w(&FONT_TINY, cpu1_label()), 119, &FONT_TINY, cpu1_label(), C_AMB);   /* 2 CORES / 1 CORE (cpu1.c) */
-#endif
-            cv_text(4, 132, &FONT_TINY, "SPAMPY FM-1 FIRMWARE", C_AMB);   /* (the source of this firmware) */
-            cv_text(4, 146, &FONT_TINY, "FONT: TERMINUS (OFL)", C_DIM);
-            cv_text(4, 159, &FONT_TINY, "SAMPLES: VERSILIAN (CC0)", C_DIM);
-            cv_text(4, 172, &FONT_TINY, "+ SONIC PI (CC0)", C_DIM);
-            cv_text(4, 185, &FONT_TINY, "PHASE: CRISPYZEBRA (GPL)", C_DIM);
-            cv_text(4, 198, &FONT_TINY, "VOICE: REF. KLATTSCH (MIT)", C_DIM);
+            cv_text(4, 36, &FONT_TINY, "CUSTOM FIRMWARE", RGB(255, 73, 215));
+            cv_text(4, 54, &FONT_TINY, "FM-1", C_HI);
+            cv_text(4, 72, &FONT_TINY, "VERSION 2.0", C_WHITE);
+            cv_text(4, 90, &FONT_TINY, "SPAMPY FM-1 EDITION", C_AMB);
         } else {
             int32_t x = 4;
             for (i = 0; i < MS_COUNT; i++) {        /* the sections as tabs: this one lit */
@@ -172,11 +146,6 @@ UI_SMALL static void draw_menu(void)
                     xv = cv_text(14, y + 24, &FONT_S, v, cur && vc == C_HI ? C_WHITE : vc);
                 } else {
                     xv = cv_text(14, y + 24, &FONT_S, "OCT+ OPENS", cur ? C_WHITE : C_DIM);
-                }
-                if (i == MI_COLOR) {                    /* the palette's colours */
-                    uint32_t q;
-                    for (q = 0; q < 5u; q++)
-                        cv_rect(xv + 10 + (int32_t)q * 14, y + 39, 10, 10, pal[q]);
                 }
                 if (i == MI_RATE && usb_rate != usb_rate_now())
                     cv_text(xv + 8, y + 24, &FONT_M, "RESTART", C_AMB);   /* (usb.c: at the next start) */
@@ -220,18 +189,6 @@ UI_SMALL static void menu_close(void)
 UI_SMALL static void mi_set(uint32_t i, int32_t s)
 {
     switch (i) {
-    case MI_COLOR: {                                   /* both ways round; OCT+ the next. 2.7: your theme after MONO
-                                                        * (the palette number stays the last built-in one: an older
-                                                        * SLOOP shows that) */
-        uint32_t n = NPALETTES + (theme_valid ? 1u : 0u), at = theme_shown() ? NPALETTES : settings.palette % NPALETTES;
-        at = (at + (s < 0 ? n - 1u : 1u)) % n;
-        theme_on = (uint8_t)(at == NPALETTES);
-        if (!theme_on)
-            settings.palette = at;
-        palette_set(settings.palette);
-        ui.force = 1;
-        break;
-    }
     case MI_ACCEL:                                     /* (2.7) right ON, left OFF; OCT+ toggles (ui_input.c accel) */
         knob_accel_off = (uint8_t)(s > 0 ? 0u : s < 0 ? 1u : !knob_accel_off);
         break;

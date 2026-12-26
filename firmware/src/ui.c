@@ -3,7 +3,7 @@
 /* Felucca user interface. Four columns map to KNOB 1..4. Rendering is lazy:
  * every element remembers what it last drew and is redrawn only on change. */
 #ifndef FELUCCA_VERSION
-#define FELUCCA_VERSION "SPAMPY 10.0"  /* the beat machine firmware for the FM-1 (based on Felucca) */
+#define FELUCCA_VERSION "SPAMPY 2.0"  /* the beat machine firmware for the FM-1 (based on Felucca) */
 #endif
 static void project_save(uint32_t slot);
 static void arrangement_save(void);
@@ -301,10 +301,10 @@ UI_SMALL static void page_entered(void)
  * turned, and says whose it was. Every frame (ui_input) */
 UI_SMALL static void midi_chan_fix(void)
 {
-    static const uint8_t ID[4] = {G_CH1, G_CH2, G_CH3, G_DRCH};
-    static int16_t was[4] = {-1, -1, -1, -1};
+    static const uint8_t ID[5] = {G_CH1, G_CH2, G_CH3, G_CH4, G_DRCH};
+    static int16_t was[5] = {-1, -1, -1, -1, -1};
     uint32_t k, j;
-    for (k = 0; k < 4u; k++) {
+    for (k = 0; k < 5u; k++) {
         int32_t v = song.g[ID[k]], dir, owner = -1;
         if (was[k] < 0 || v == was[k] || !v) {
             was[k] = (int16_t)v;
@@ -313,7 +313,7 @@ UI_SMALL static void midi_chan_fix(void)
         dir = v > was[k] ? 1 : -1;
         for (;;) {
             int32_t o = -1;
-            for (j = 0; j < 4u; j++)
+            for (j = 0; j < 5u; j++)
                 if (j != k && song.g[ID[j]] == v)
                     o = (int32_t)j;
             if (o < 0)
@@ -334,7 +334,7 @@ UI_SMALL static void midi_chan_fix(void)
             char b[8];
             str_cpy(b, "CH ", sizeof b);
             fmt_int(b + 3, song.g[ID[k]]);
-            ui_say(b, owner == 3 ? " = DRUMS" : owner == 0 ? " = TRACK 1" : owner == 1 ? " = TRACK 2" : " = TRACK 3");
+            ui_say(b, owner == 4 ? " = DRUMS" : owner == 0 ? " = TRACK 1" : owner == 1 ? " = TRACK 2" : owner == 2 ? " = TRACK 3" : " = TRACK 4");
             song.g[ID[k]] = (int16_t)v;
         }
         was[k] = (int16_t)v;
@@ -443,12 +443,17 @@ UI_SMALL static void open_family(uint32_t fam)
         uint32_t i = ui.page + 1u;
         while (i < NPAGES && PAGES[i].fam == fam && !page_shown(&PAGES[i]))
             i++;                                        /* (not a page of another engine: EDIT > FILTER) */
-        if (i >= NPAGES || PAGES[i].fam != fam)
+        if (i >= NPAGES || PAGES[i].fam != fam) {
             i = page_first(fam);
+            while (i < NPAGES && PAGES[i].fam == fam && !page_shown(&PAGES[i]))
+                i++;
+        }
         ui.page = (uint8_t)i;
     } else {
         ui.page = ui.fam_last[fam] && PAGES[ui.fam_last[fam]].fam == fam && page_shown(&PAGES[ui.fam_last[fam]])
                       ? ui.fam_last[fam] : (uint8_t)page_first(fam);
+        while (ui.page < NPAGES && PAGES[ui.page].fam == fam && !page_shown(&PAGES[ui.page]))
+            ui.page++;
     }
     ui.fam_last[fam] = ui.page;
     ui.home = 0;
@@ -493,7 +498,14 @@ UI_SMALL static void page_fix(void)
         return;
     while (i > 0u && PAGES[i - 1u].fam == fam && !page_shown(&PAGES[i - 1u]))
         i--;
-    ui.page = (uint8_t)(i > 0u && PAGES[i - 1u].fam == fam ? i - 1u : page_first(fam));
+    if (i > 0u && PAGES[i - 1u].fam == fam)
+        ui.page = (uint8_t)(i - 1u);
+    else {
+        i = page_first(fam);
+        while (i < NPAGES && PAGES[i].fam == fam && !page_shown(&PAGES[i]))
+            i++;
+        ui.page = (uint8_t)i;
+    }
     ui.fam_last[fam] = ui.page;
     page_entered();
 }
@@ -567,6 +579,10 @@ UI_SMALL static void apply_preset_to(track_t *t, uint32_t pi)
     t->p[P_REL] = pr->env[3];
     t->p[P_ED_FLT] = pr->fenv;
     t->p[P_ED_FX] = preset_trim(t->eng_req % NENGINES, pi);  /* level-matched (tools/level_presets.py) */
+    t->env_ovr_on = 0;
+    t->env_ovr_atk = TP[P_ATK].def;
+    t->env_ovr_rel = TP[P_REL].def;
+    t->env_dest_on = 0;
     loudness_loaded(t);
     t->p[P_VOICE] = pr->mono ? V_LEGATO : V_POLY;   /* mono presets keep the legato feel */
     {   /* the rest of the patch: sends, arpeggiator (never a pattern: LIVE) */
@@ -607,6 +623,10 @@ UI_SMALL static void track_defaults(track_t *t)
     uint32_t i;
     for (i = 0; i < P_E0; i++)
         t->p[i] = TP[i].def;
+    t->env_ovr_on = 0;
+    t->env_ovr_atk = TP[P_ATK].def;
+    t->env_ovr_rel = TP[P_REL].def;
+    t->env_dest_on = 0;
     track_defaults_steps(t);
 }
 
@@ -632,7 +652,7 @@ static const struct { uint8_t kind, e; const char *name; } BANK[] = {
     {BK_STAB, 6, "GATE STAB"}, {BK_PLUCK, ENGI_NOISE, "PPG BELL"},
     {BK_PAD, ENGI_NOISE, "WAVE STRINGS"},
     {BK_BASS, 6, "TURBO BASS"},
-    {BK_LEAD, 6, "MIDNIGHT ARP"}, {BK_ORGAN, 7, "STREET ORGAN"},
+    {BK_LEAD, 6, "MIDNIGHT ARP"},
     {BK_PAD, ENGI_NOISE, "CITY LIGHTS"},
     {BK_KEYS, ENGI_NOISE, "RETRO GLASS"},
     {BK_BASS, 0, "SUB BASS"}, {BK_BASS, 0, "PLUGG BASS"},
@@ -640,6 +660,8 @@ static const struct { uint8_t kind, e; const char *name; } BANK[] = {
     {BK_BASS, 1, "FM BASS"},
     {BK_PAD, 0, "WARM PAD"},
     {BK_KEYS, 1, "DX RHODES"}, {BK_KEYS, 1, "WURLI"}, {BK_KEYS, 1, "M1 PIANO"},
+    {BK_KEYS, 4, "GRAND PNO"}, {BK_KEYS, 4, "DUSTY PNO"},
+    {BK_KEYS, 4, "VIBES"}, {BK_KEYS, 4, "LOFI FLUTE"},
     {BK_PLUCK, 1, "TRAP BELL"}, {BK_PLUCK, 1, "MUSIC BOX"}, {BK_PLUCK, 1, "PLUGG BELL"},
     {BK_PLUCK, 1, "GLOCKEN"}, {BK_PLUCK, 1, "CELESTA"}, {BK_PLUCK, 1, "HARP"},
     {BK_KEYS, 1, "FM GRAND"},
@@ -647,10 +669,8 @@ static const struct { uint8_t kind, e; const char *name; } BANK[] = {
     {BK_BASS, 2, "CZ BASS"}, {BK_STAB, 2, "CZ BRASS"},
     {BK_KEYS, 2, "SOFT KEYS"},
     {BK_LEAD, 3, "GAME LEAD"}, {BK_LEAD, 3, "8BIT ARP"}, {BK_STAB, 3, "CHIP CHORD"},
-    {BK_PAD, 5, "SOUL OOH"}, {BK_PAD, 5, "VOX PAD"}, {BK_LEAD, 5, "TALKBOX"},
     {BK_STAB, 6, "MIN STAB"}, {BK_STAB, 6, "RAVE STAB"},
     {BK_PAD, 6, "SAW PAD"}, {BK_PAD, 6, "PULSE PAD"}, {BK_LEAD, 6, "SQR LEAD"},
-    {BK_ORGAN, 7, "CHAPEL"},
     {BK_LEAD, ENGI_NOISE, "WAVE RUNNER"}, {BK_BASS, ENGI_NOISE, "CYBER BASS"},
     {BK_KEYS, ENGI_NOISE, "GLASS MOTION"}, {BK_PAD, ENGI_NOISE, "VECTOR PAD"},
     {BK_PLUCK, ENGI_NOISE, "ICE PLUCK"},
@@ -663,7 +683,6 @@ static const struct { uint8_t kind, e; const char *name; } BANK[] = {
     {BK_KEYS, 1, "DX7 EP"},
     {BK_KEYS, 1, "AFRO KEYS"},
     {BK_KEYS, ENGI_FM6, "TINE EP"},
-    {BK_ORGAN, 7, "JAZZ ORGAN"},
     {BK_ORGAN, ENGI_FM6, "DRAWBARS"},
     {BK_ORGAN, 6, "ACCORDION"},
     {BK_PAD, 1, "GLASS PAD"},
@@ -679,7 +698,6 @@ static const struct { uint8_t kind, e; const char *name; } BANK[] = {
     {BK_PAD, 0, "JUNO STRINGS"},
     {BK_PAD, 1, "JP8 STRINGS"},
     {BK_PAD, 1, "DX7 STRINGS"},
-    {BK_PAD, 5, "M1 STRINGS"},
     {BK_PAD, 0, "JP8 PAD"},
     {BK_LEAD, 0, "SUPERSAW"},
     {BK_LEAD, 6, "SYNC LEAD"},
@@ -706,7 +724,6 @@ static const struct { uint8_t kind, e; const char *name; } BANK[] = {
     {BK_STAB, 6, "80S POLY"},
     {BK_STAB, 6, "POWER STAB"},
     {BK_STAB, 0, "JP8 BRASS"},
-    {BK_FX, 4, "GM KIT"},
 
     {BK_STAB, ENGI_PROPHET, "STABBY BRASS"},
     {BK_KEYS, ENGI_PROPHET, "FANTASTIC FIVE"},
@@ -753,8 +770,6 @@ static const struct { uint8_t kind, e; const char *name; } BANK[] = {
     {BK_PAD, ENGI_CZ, "STRINGS 2"},
     {BK_PAD, ENGI_CZ, "SYN STRINGS"},
     {BK_PAD, ENGI_CZ, "FAT ENSEMBLE"},
-    {BK_PAD, ENGI_SID, "PWM PAD"},
-    {BK_PAD, ENGI_SID, "SID STRINGS"},
     {BK_LEAD, ENGI_OBERVAVE, "UNISON LD"},
     {BK_PAD, ENGI_OBERVAVE, "PWM STRING"},
     {BK_PAD, ENGI_OBERVAVE, "SWEEP PAD"},

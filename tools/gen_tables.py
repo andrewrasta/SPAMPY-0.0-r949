@@ -62,8 +62,11 @@ def main(path):
     L += arr("CUTOFF_HZ", "uint16_t", [int(round(f)) for f in fc])
     # trapezoidal (Simper) SVF: g = tan(pi fc / FS), Q12; stable at any cutoff/resonance
     L += arr("SVF_G", "uint16_t", [int(4096 * math.tan(math.pi * min(f, 0.45 * FS) / FS)) for f in fc])
-    # level: 0 = off, else dB = (v - 112) / 2  (112 = 0 dB, 127 = +7.5 dB)
-    db = [None] + [(v - 112) / 2 for v in range(1, 128)]
+    # Keep the established 100..127 calibration.  Give the lower half a
+    # usable taper: LEVEL 50 is about -16 dB rather than about -31 dB.
+    # This changes only the global LEVEL response, not controls or presets.
+    db = [None] + [(-60 + 54 * (v / 100) ** 0.3) if v <= 100 else (v - 112) / 2
+                     for v in range(1, 128)]
     L += arr("LEVEL_Q12", "uint16_t", [0] + [int(round(4096 * 10 ** (d / 20))) for d in db[1:]])
     L += arr("LEVEL_DB_X10", "int16_t", [-999] + [int(round(d * 10)) for d in db[1:]])
     # per-sample exponential decay for drum voices: 5 ms .. 4 s to -60 dB, Q16

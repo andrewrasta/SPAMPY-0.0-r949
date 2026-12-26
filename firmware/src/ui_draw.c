@@ -82,7 +82,8 @@ UI_SMALL static void draw_head(void)
         cv_icon(142, 2, ICON_TAPE, C_GRAY);
         b[0] = (char)('1' + song.sel);
         b[1] = 0;
-        cv_rect(162, 2, 12, 16, TE_COL[song.sel & 3u]);
+        /* Keep the selected-track number clean and readable: no coloured tile
+         * behind it, including the yellow tile previously used for track 4. */
         cv_text(164, 1, &FONT_S, b, RGB(255, 255, 255));
     } else {
         b[0] = 'T';
@@ -101,7 +102,7 @@ UI_SMALL static void draw_head(void)
         for (k = 0; k < lvl; k++)
             cv_rect(bx + 2 + k * 5, 6, 3, 5, lvl == 1 && batt_level() <= 1 ? C_WHITE : C_HI);
         if (usb.config && !usb.suspended)
-            cv_text(bx - 37, 1, &FONT_S, "USB", C_DIM);
+            cv_text(bx - 37, 1, &FONT_S, "USB", RGB(0, 220, 232));
     }
     cv_blit(0, Y_HEAD);
 }
@@ -113,6 +114,9 @@ UI_SMALL static void draw_frame(void)
     uint16_t divider = C_LINE;
     uint32_t fam = cur_page()->fam;
     uint32_t slicer = cur_page()->graph == GR_SLCR;
+    uint32_t track_filter = fam == FAM_FX && cur_page()->id[0] == P_TFLT;
+    uint32_t track_mix = fam == FAM_FX && cur_page()->id[0] == P_IMIX;
+    uint32_t env_adsr = fam == FAM_ENV && cur_page()->graph == GR_ADSR;
     if (fam == FAM_GLO || fam == FAM_EDIT || fam == FAM_LFO || fam == FAM_ENV || fam == FAM_FX || fam == FAM_SAVE)
         divider = RGB(255, 73, 215);
     if (slicer)
@@ -120,16 +124,18 @@ UI_SMALL static void draw_frame(void)
     lcd_fill(0, H_HEAD, 240, Y_LABEL - H_HEAD, C_BLACK);
     lcd_fill(0, Y_SEP_END, 240, Y_GRAPH - Y_SEP_END, C_BLACK);
     lcd_fill(0, Y_GRAPH + H_GRAPH, 240, Y_FOOT - Y_GRAPH - H_GRAPH, C_BLACK);
-    for (i = 0; i < 4u; i++)                            /* left inset of each column */
-        lcd_fill(i * 60u, Y_LABEL, 4, Y_SEP_END - Y_LABEL, C_BLACK);
+    if (!track_filter && !track_mix && !env_adsr)
+        for (i = 0; i < 4u; i++)                        /* left inset of each column */
+            lcd_fill(i * 60u, Y_LABEL, 4, Y_SEP_END - Y_LABEL, C_BLACK);
     lcd_fill(0, H_HEAD, 240, 1, C_LINE);
     lcd_fill(0, Y_FOOT - 2, 240, 1, C_LINE);
     if (slicer) {                                    /* SLICER: fuchsia frames around its four values */
         lcd_fill(0, Y_LABEL - 1, 240, 1, divider);
         lcd_fill(0, Y_SEP_END, 240, 1, divider);
     }
-    for (i = 1; i < 4u; i++)
-        lcd_fill(i * 60u - 1u, H_HEAD + 4, 1, Y_SEP_END - H_HEAD - 4, divider);
+    if (!track_filter && !track_mix && !env_adsr)
+        for (i = 1; i < 4u; i++)
+            lcd_fill(i * 60u - 1u, H_HEAD + 4, 1, Y_SEP_END - H_HEAD - 4, divider);
 }
 
 /* one column: [icon] LABEL / value unit / gauge, redrawn only when it changed.
@@ -159,6 +165,15 @@ UI_SMALL static void draw_column(uint32_t c, const char *label, const char *val,
         key[n + 2] = (char)(icon == ICON_NONE ? '~' : '!' + icon % 90u);   /* same label, other icon */
         key[n + 3] = 0;
     }
+    /* SAVE has its own four-card header.  Add the exact SAVE page to the
+     * cache key: otherwise arriving here from another family can leave the
+     * old column dividers visible even though the controls are correct. */
+    if (cur_page()->fam == FAM_SAVE) {
+        uint32_t n = str_len(key);
+        key[n] = 'S';
+        key[n + 1] = (char)('0' + cur_page()->graph);
+        key[n + 2] = 0;
+    }
     if (c < 4u) {                                       /* (the big values: their own fit) */
         str_cpy(ui.big_l[c], l, 8);
         fit(ui.big_v[c], val, ui.home ? &FONT_HUGE : &FONT_L, ui.home ? 220 : 112 - (unit[0] ? 4 : 0));
@@ -176,6 +191,39 @@ UI_SMALL static void draw_column(uint32_t c, const char *label, const char *val,
     if (!ui.force && str_eq(key, ui.col[c]))
         return;
     str_cpy(ui.col[c], key, sizeof ui.col[c]);
+    if (cur_page()->fam == FAM_SAVE) {
+        const page_t *pg = cur_page();
+        char card_label[8], card_value[8];
+        uint16_t edge = pg->graph == GR_BROWSE ? RGB(0, 225, 255) :
+                        pg->graph == GR_USER ? RGB(255, 73, 215) :
+                        pg->graph == GR_SLOTS ? RGB(178, 88, 255) : RGB(105, 255, 135);
+        uint16_t bg = pg->graph == GR_BROWSE ? RGB(0, 39, 55) :
+                      pg->graph == GR_USER ? RGB(50, 6, 61) :
+                      pg->graph == GR_SLOTS ? RGB(34, 10, 61) : RGB(7, 52, 35);
+        uint16_t trim = pg->graph == GR_BROWSE ? RGB(0, 94, 122) :
+                        pg->graph == GR_USER ? RGB(128, 20, 145) :
+                        pg->graph == GR_SLOTS ? RGB(83, 42, 138) : RGB(20, 110, 68);
+        /* Blit a full 60-pixel cell so it also erases the old vertical rule. */
+        cv_begin(60, Y_SEP_END - Y_LABEL, bg);
+        cv_rect(4, 4, 55, 67, bg);
+        cv_rect(4, 4, 55, 2, edge);
+        cv_rect(4, 69, 55, 2, trim);
+        /* A bright rule at the edge of every card makes the four SAVE
+         * controls immediately distinct, also on the small FM-1 display. */
+        cv_rect(59, 4, 1, 67, edge);
+        /* SAVE controls are the most important on this screen: use the
+         * larger display faces, clipped per card so no text can overlap. */
+        str_cpy(card_label, l, sizeof card_label);
+        fit(card_label, card_label, &FONT_S, 46);
+        str_cpy(card_value, v, sizeof card_value);
+        fit(card_value, card_value, &FONT_M, 47);
+        cv_text(9, 10, &FONT_S, card_label, edge);
+        x = cv_text(9, 29, &FONT_M, card_value, vc == C_DIM ? C_DIM : C_WHITE);
+        if (u[0])
+            cv_text(x + 3, 48, &FONT_TINY, u, edge);
+        cv_blit(c * 60u, Y_LABEL);
+        return;
+    }
     cv_begin(55, Y_SEP_END - Y_LABEL, C_BLACK);         /* x 4..58: the rule at 59 stays */
     if (FELUCCA_ICONS && icon != ICON_NONE && l[0])
         cv_icon(0, 1, icon, TE_COL[c & 3u]);            /* icon rows 1..10 = the label's cap height */
@@ -207,10 +255,18 @@ static void cv_line2(int32_t x0, int32_t y0, int32_t x1, int32_t y1, uint16_t co
 UI_SMALL static void graph_adsr(const track_t *t, uint16_t c)
 {
     c = RGB(255, 73, 215);
-    int32_t a = 4 + t->p[P_ATK] * 50 / 127, d = 6 + t->p[P_DEC] * 50 / 127, r = 6 + t->p[P_REL] * 60 / 127;
-    int32_t top = 4, bot = 82, sus = t->p[P_SUS] * 1000 / 127;          /* 0..1000 */
-    int32_t x0 = 6, x1 = x0 + a, x3 = 232 - r, i, px, py;
+    int32_t a = 4 + t->p[P_ATK] * 48 / 127, d = 6 + t->p[P_DEC] * 48 / 127, r = 6 + t->p[P_REL] * 56 / 127;
+    /* Full-height ADSR panel: curve uses the enlarged interior. */
+    int32_t top = 24, bot = 104, sus = t->p[P_SUS] * 1000 / 127;        /* 0..1000 */
+    int32_t x0 = 10, x1 = x0 + a, x3 = 230 - r, i, px, py;
     int32_t e = 32768;                                                  /* exp(-4.6 u), Q15 */
+    cv_rect(5, 0, 230, H_GRAPH + 4, RGB(29, 3, 43));
+    /* Keep the original fuchsia top border of the curve panel visible. */
+    cv_rect(5, 0, 230, 2, c);
+    cv_rect(5, H_GRAPH + 2, 230, 2, RGB(128, 20, 145));
+    cv_rect(5, 0, 2, H_GRAPH + 4, RGB(128, 20, 145));
+    cv_rect(233, 0, 2, H_GRAPH + 4, RGB(128, 20, 145));
+    cv_text(12, 4, &FONT_TINY, "ADSR ENVELOPE", c);
 #define EGY(lvl) (bot - (lvl) * (bot - top) / 1000)
     cv_line2(x0, bot, x1, top, c);                                       /* attack: linear */
     px = x1;
@@ -237,20 +293,65 @@ UI_SMALL static void graph_adsr(const track_t *t, uint16_t c)
 #undef EGY
 }
 
+/* ENV OVR controls only attack and release.  Its graph deliberately mirrors
+ * the real action: rise, held level, then the native-engine release. */
+UI_SMALL static void graph_env_ovr(const track_t *t)
+{
+    uint16_t c = RGB(255, 73, 215);
+    int32_t a = 5 + t->env_ovr_atk * 80 / 127, r = 5 + t->env_ovr_rel * 90 / 127;
+    int32_t top = 28, bot = 104, x0 = 10, x1 = x0 + a, x2 = 230 - r, i, px, py;
+    int32_t e = 32768;
+    cv_rect(5, 0, 230, H_GRAPH + 4, RGB(29, 3, 43));
+    cv_rect(5, 0, 230, 2, c);
+    cv_rect(5, H_GRAPH + 2, 230, 2, RGB(128, 20, 145));
+    cv_rect(5, 0, 2, H_GRAPH + 4, RGB(128, 20, 145));
+    cv_rect(233, 0, 2, H_GRAPH + 4, RGB(128, 20, 145));
+    cv_text(12, 4, &FONT_TINY, t->env_ovr_on ? "ENV OVR: ATTACK + RELEASE" : "ENV OVR OFF: ORIGINAL PATCH", c);
+    if (!t->env_ovr_on) {
+        cv_text((240 - text_w(&FONT_S, "NATIVE ENVELOPE")) / 2, 52, &FONT_S, "NATIVE ENVELOPE", RGB(0,225,255));
+        cv_text((240 - text_w(&FONT_TINY, "ENABLE ENV OVR TO EDIT")) / 2, 76, &FONT_TINY, "ENABLE ENV OVR TO EDIT", RGB(255,145,226));
+        return;
+    }
+    cv_line2(x0, bot, x1, top, c);
+    cv_line2(x1, top, x2, top, c);
+    px = x2; py = top;
+    for (i = 1; i <= r; i++) {
+        e = (e * (32768 - 150733 / r)) >> 15;
+        cv_line2(px, py, x2 + i, bot - (e * (bot - top) >> 15), c);
+        px = x2 + i;
+        py = bot - (e * (bot - top) >> 15);
+    }
+}
+
 UI_SMALL static void graph_lfo(const track_t *t, uint16_t c)
 {
-    c = RGB(255, 73, 215);
-    int32_t x, py = 42;
-    uint32_t ph = (uint32_t)t->p[P_LPHASE] << 25;
-    for (x = 0; x < 240; x++) {                      /* (lfo_wave only reads the track) */
-        int32_t y = 42 - lfo_wave((track_t *)t, ph + (uint32_t)x * (0xFFFFFFFFu / 120u)) * 38 / 32768;
+    uint16_t edge = cur_page()->id[0] == P_LRATE ? RGB(255, 73, 215) : RGB(0, 225, 255);
+    uint16_t panel = cur_page()->id[0] == P_LRATE ? RGB(29, 3, 43) : RGB(0, 33, 48);
+    uint16_t trim = cur_page()->id[0] == P_LRATE ? RGB(128, 20, 145) : RGB(0, 94, 122);
+    c = edge;
+    int32_t x, py = 65;
+    /* Draw from the live oscillator position.  The entire trace now moves
+     * at RATE; P_LPHASE still sets this position on the next note-on. */
+    uint32_t ph = t->lfo_ph;
+    cv_rect(5, 0, 230, H_GRAPH + 4, panel);
+    cv_rect(5, 0, 230, 2, c);
+    cv_rect(5, H_GRAPH + 2, 230, 2, trim);
+    cv_rect(5, 0, 2, H_GRAPH + 4, trim);
+    cv_rect(233, 0, 2, H_GRAPH + 4, trim);
+    cv_text(12, 4, &FONT_TINY, "LFO WAVE", c);
+    /* FADE fills after a new phrase; the waveform itself moves at RATE. */
+    cv_text(154, 4, &FONT_TINY, "FADE", trim);
+    cv_rect(188, 8, 34, 3, trim);
+    cv_rect(188, 8, (t->lfo_fade * 34) >> 15, 3, c);
+    cv_line(10, 65, 230, 65, RGB(94, 39, 151));
+    for (x = 10; x <= 230; x++) {                    /* (lfo_wave only reads the track) */
+        int32_t y = 65 - lfo_wave((track_t *)t, ph + (uint32_t)(x - 10) * (0xFFFFFFFFu / 110u)) * 36 / 32768;
         if (t->p[P_LWAVE] == 4)
-            y = 42 - ((int32_t)((x / 20 * 2654435761u) >> 16) - 32768) * 38 / 32768;
-        if (x)
+            y = 65 - ((int32_t)(((x - 10) / 20 * 2654435761u) >> 16) - 32768) * 36 / 32768;
+        if (x > 10)
             cv_line2(x - 1, py, x, y, c);
         py = y;
     }
-    cv_line(0, 42, 239, 42, C_LINE);
 }
 
 UI_SMALL static void graph_steps(const track_t *t, uint16_t c)
@@ -343,6 +444,7 @@ UI_SMALL static void graph_fx(const track_t *t, uint16_t c)
         cv_rect(x - 3, 90 - h, 7, 1, c);
     }
 }
+
 /* SLICER page: the pattern's 16 steps, a 'x' step a full bar; a '.' step: GATE a bar as high as
  * it stays open (DEPTH), STUT hatched (it repeats the last 'x'); the step playing underlined.
  * Grey when the SLICER is OFF. */
@@ -406,6 +508,13 @@ UI_SMALL static uint32_t graph_signature(void)
     h ^= (uint32_t)pg->graph * 131u + TSEL->eng_req + song.sel * 7777u;
     for (i = 0; i < P_COUNT; i++)
         h = (h ^ (uint32_t)t->p[i]) * 16777619u;
+    if (pg->graph == GR_LFO) {                         /* live RATE waveform and note-on FADE meter */
+        h ^= (t->lfo_ph >> 24) * 2654435761u;
+        h ^= (uint32_t)(t->lfo_fade >> 7) * 2246822519u;
+    }
+    h = (h ^ (uint32_t)t->env_ovr_on) * 16777619u;
+    h = (h ^ (uint32_t)t->env_ovr_atk) * 16777619u;
+    h = (h ^ (uint32_t)t->env_ovr_rel) * 16777619u;
     h ^= (uint32_t)TSEL->preset * 7u + (uint32_t)song.g[G_SLOT] * 13u + TSEL->user * 257u + up_gen * 7919u + ui.uslot * 104729u;
     {   /* (2.7) the favourites: the PRESETS list and its FAV column */
         uint32_t q;
@@ -739,12 +848,78 @@ static void graph_big(void)
             cv_text(x + 4, y0 + 21, &FONT_TINY, ui.big_u[c], C_GRAY);
     }
 }
+
+/* SPAMPY: the track FILTER has only one control, so it gets one full-width
+ * neon panel instead of four empty boxes.  This changes drawing only: K4 and
+ * the original -64..+63 filter parameter remain exactly as before. */
+UI_SMALL static void graph_track_filter(const track_t *t)
+{
+    const uint16_t pink = RGB(255, 73, 215), glow = RGB(132, 18, 145);
+    const uint16_t deep = RGB(22, 3, 31), mid = RGB(54, 7, 66);
+    int32_t value = clamp(t->p[P_TFLT], -64, 63);
+    int32_t x, mark = 18 + (value + 64) * 204 / 127;
+    char b[12];
+    const char *u;
+
+    param_format(&TP[P_TFLT], value, b, &u);
+    cv_rect(0, 0, 240, 96, RGB(12, 1, 18));
+    cv_rect(8, 7, 224, 82, deep);
+    cv_rect(8, 7, 224, 2, pink);
+    cv_rect(8, 87, 224, 2, glow);
+    cv_rect(8, 7, 2, 82, glow);
+    cv_rect(230, 7, 2, 82, glow);
+    cv_text((240 - text_w(&FONT_S, "TRACK FILTER")) / 2, 14, &FONT_S, "TRACK FILTER", pink);
+    cv_text((240 - text_w(&FONT_L, b)) / 2, 35, &FONT_L, b, C_WHITE);
+
+    /* Luminous LP -- OFF -- HP control bar. */
+    cv_rect(18, 68, 204, 5, mid);
+    cv_rect(18, 68, 68, 2, glow);
+    cv_rect(86, 68, 68, 2, pink);
+    cv_rect(154, 68, 68, 2, glow);
+    for (x = 18; x <= 222; x += 17)
+        cv_rect(x, 66, 1, 9, x == 120 ? C_WHITE : glow);
+    cv_rect(mark - 2, 63, 5, 15, C_WHITE);
+    cv_rect(mark - 4, 61, 9, 2, pink);
+    cv_text(18, 79, &FONT_TINY, "LP", pink);
+    cv_text((240 - text_w(&FONT_TINY, "OFF")) / 2, 79, &FONT_TINY, "OFF", C_GRAY);
+    cv_text(205, 79, &FONT_TINY, "HP", pink);
+}
+
+UI_SMALL static void graph_track_mix(const track_t *t)
+{
+    const uint16_t violet = RGB(178, 88, 255), glow = RGB(94, 39, 151);
+    int32_t value = clamp(t->p[P_IMIX], 0, 127);
+    int32_t x, mark = 18 + value * 204 / 127;
+    char b[12];
+    const char *u;
+
+    param_format(&TP[P_IMIX], value, b, &u);
+    cv_rect(0, 0, 240, 96, RGB(13, 4, 28));
+    cv_rect(8, 7, 224, 82, RGB(25, 8, 48));
+    cv_rect(8, 7, 224, 2, violet);
+    cv_rect(8, 87, 224, 2, glow);
+    cv_rect(8, 7, 2, 82, glow);
+    cv_rect(230, 7, 2, 82, glow);
+    cv_text((240 - text_w(&FONT_S, "INSERT MIX")) / 2, 14, &FONT_S, "INSERT MIX", violet);
+    cv_text((240 - text_w(&FONT_L, b)) / 2, 35, &FONT_L, b, C_WHITE);
+    cv_rect(18, 68, 204, 5, RGB(57, 22, 93));
+    for (x = 18; x <= 222; x += 17)
+        cv_rect(x, 66, 1, 9, x == 120 ? C_WHITE : glow);
+    cv_rect(mark - 2, 63, 5, 15, C_WHITE);
+    cv_rect(mark - 4, 61, 9, 2, violet);
+    cv_text(18, 79, &FONT_TINY, "DRY", violet);
+    cv_text((240 - text_w(&FONT_TINY, "50")) / 2, 79, &FONT_TINY, "50", C_GRAY);
+    cv_text(198, 79, &FONT_TINY, "WET", violet);
+}
+
 static void draw_graph(void)
 {
     const page_t *pg = cur_page();
     const track_t *t = TSEL;
     uint16_t c = TE_COL[song.sel & 3u];               /* LIVE: the curves in the track's colour */
-    uint32_t sig, top, drum_note = !ui.home && is_drum(t) && !page_for_drum(pg);
+    uint32_t sig, top, adsr = !ui.home && pg->graph == GR_ADSR,
+             lfo_primary = !ui.home && pg->graph == GR_LFO,
+             drum_note = !ui.home && is_drum(t) && !page_for_drum(pg);
     if (!ui.home && pg->graph == GR_TRK) {
         draw_tracks();
         ui.graph_top = 1;                            /* the next graph draws its top rows again */
@@ -754,8 +929,8 @@ static void draw_graph(void)
     if (!ui.force && sig == ui.graph_sig)
         return;
     ui.graph_sig = sig;
-    cv_begin(240, H_GRAPH, C_BLACK);
-    cv_oy = G_OY;
+    cv_begin(240, (adsr || lfo_primary) ? H_GRAPH + 4 : H_GRAPH, C_BLACK);
+    cv_oy = (adsr || lfo_primary) ? 0 : G_OY;
     if (ui.home) {
         graph_scope(c);
     } else if (drum_note) {                          /* a page the drum track has no use for */
@@ -765,7 +940,10 @@ static void draw_graph(void)
     } else {
         switch (pg->graph) {
         case GR_ADSR:
-            graph_adsr(t, c);
+            if (pg->fam == FAM_ENV && ENGINES[TSEL->eng_req % NENGINES]->ownenv)
+                graph_env_ovr(t);
+            else
+                graph_adsr(t, c);
             break;
         case GR_LFO:
             graph_lfo(t, c);
@@ -798,7 +976,13 @@ static void draw_graph(void)
             graph_user();
             break;
         default:
-            if (big_page(pg)) {
+            if (pg->fam == FAM_FX && pg->id[0] == P_TFLT) {
+                cv_oy = 0;
+                graph_track_filter(t);
+            } else if (pg->fam == FAM_FX && pg->id[0] == P_IMIX) {
+                cv_oy = 0;
+                graph_track_mix(t);
+            } else if (big_page(pg)) {
                 cv_oy = 0;
                 graph_big();
             }
@@ -816,8 +1000,10 @@ static void draw_graph(void)
         x = cv_text(4, 16, &FONT_L, ui.focus_v, C_WHITE);
         cv_text(x + 4, 30, &FONT_S, ui.focus_u, C_DIM);
     }
-    /* graphs keep out of the top G_OY rows: skip them unless something is (or was) there */
-    cv_blit_from(0, Y_GRAPH, top || ui.graph_top || ui.force ? 0u : G_OY);
+    /* ADSR and primary LFO use their full canvas: one taller panel starts
+     * one pixel below the four cards. Other pages retain the normal offset. */
+    cv_blit_from(0, (adsr || lfo_primary) ? Y_GRAPH - 4 : Y_GRAPH,
+                 (adsr || lfo_primary) ? 0u : (top || ui.graph_top || ui.force ? 0u : G_OY));
     ui.graph_top = (uint8_t)top;
 }
 
@@ -945,6 +1131,135 @@ UI_SMALL static void draw_home_big(void)
     cv_blit(0, Y_LABEL);
 }
 
+/* The filter has one parameter, not four: fill the whole upper strip with it. */
+UI_SMALL static void draw_filter_column(const track_t *t)
+{
+    char val[12];
+    const char *unit;
+    int32_t x, vw;
+    param_format(&TP[P_TFLT], t->p[P_TFLT], val, &unit);
+    cv_begin(240, Y_SEP_END - Y_LABEL, RGB(12, 1, 18));
+    cv_rect(0, 0, 240, 2, RGB(255, 73, 215));
+    cv_text((240 - text_w(&FONT_TINY, "FILT")) / 2, 7, &FONT_TINY, "FILT", RGB(255, 73, 215));
+    vw = text_w(&FONT_HUGE, val);
+    x = (240 - vw) / 2;
+    if (x < 4) x = 4;
+    x = cv_text(x, 21, &FONT_HUGE, val, C_WHITE);
+    if (unit[0])
+        cv_text(x + 4, 51, &FONT_TINY, unit, C_GRAY);
+    cv_rect(8, 69, 224, 1, RGB(132, 18, 145));
+    cv_blit(0, Y_LABEL);
+}
+
+/* INSERT 2 has one dry/wet control: give it the same full-width treatment. */
+UI_SMALL static void draw_mix_column(const track_t *t)
+{
+    char val[12];
+    const char *unit;
+    int32_t x, vw;
+    param_format(&TP[P_IMIX], t->p[P_IMIX], val, &unit);
+    cv_begin(240, Y_SEP_END - Y_LABEL, RGB(13, 4, 28));
+    cv_rect(0, 0, 240, 2, RGB(178, 88, 255));
+    cv_text((240 - text_w(&FONT_TINY, "MIX")) / 2, 7, &FONT_TINY, "MIX", RGB(178, 88, 255));
+    vw = text_w(&FONT_HUGE, val);
+    x = (240 - vw) / 2;
+    if (x < 4) x = 4;
+    x = cv_text(x, 21, &FONT_HUGE, val, C_WHITE);
+    if (unit[0])
+        cv_text(x + 4, 51, &FONT_TINY, unit, C_GRAY);
+    cv_rect(8, 69, 224, 1, RGB(94, 39, 151));
+    cv_blit(0, Y_LABEL);
+}
+
+/* ENV has four real controls; show them as four neon cards rather than the
+ * generic column strip, while the ADSR curve remains visible below. */
+UI_SMALL static void draw_env_columns(const track_t *t)
+{
+    static const uint8_t id[4] = {P_ATK, P_DEC, P_SUS, P_REL};
+    uint32_t i;
+    cv_begin(240, Y_SEP_END - Y_LABEL, RGB(12, 1, 18));
+    cv_rect(0, 0, 240, 2, RGB(255, 73, 215));
+    for (i = 0; i < 4u; i++) {
+        char val[12];
+        const char *unit;
+        int32_t x = 4 + (int32_t)i * 59;
+        uint16_t edge = i == ui.hot_col && ui.hot_t ? C_WHITE : RGB(255, 73, 215);
+        param_format(&TP[id[i]], t->p[id[i]], val, &unit);
+        cv_rect(x, 4, 55, 67, RGB(45, 5, 58));
+        cv_rect(x, 4, 55, 2, edge);
+        cv_rect(x, 69, 55, 2, RGB(128, 20, 145));
+        cv_text(x + 5, 12, &FONT_TINY, TP[id[i]].label, edge);
+        cv_text(x + 5, 27, &FONT_S, val, C_WHITE);
+        if (unit[0])
+            cv_text(x + 5, 50, &FONT_TINY, unit, RGB(255, 145, 226));
+    }
+    cv_blit(0, Y_LABEL);
+}
+
+/* Both LFO pages use the same four-card layout as ENV and the larger wave
+ * panel below.  The unused fourth slot on LFO 2 remains only visual. */
+UI_SMALL static void draw_lfo_columns(const track_t *t)
+{
+    const page_t *pg = cur_page();
+    uint32_t i;
+    uint16_t edge_base = pg->id[0] == P_LRATE ? RGB(255, 73, 215) : RGB(0, 225, 255);
+    uint16_t bg = pg->id[0] == P_LRATE ? RGB(12, 1, 18) : RGB(0, 18, 29);
+    uint16_t card = pg->id[0] == P_LRATE ? RGB(45, 5, 58) : RGB(0, 50, 63);
+    uint16_t trim = pg->id[0] == P_LRATE ? RGB(128, 20, 145) : RGB(0, 94, 122);
+    cv_begin(240, Y_SEP_END - Y_LABEL, bg);
+    cv_rect(0, 0, 240, 2, edge_base);
+    for (i = 0; i < 4u; i++) {
+        char val[12];
+        const char *unit;
+        int32_t x = 4 + (int32_t)i * 59;
+        uint16_t edge = i == ui.hot_col && ui.hot_t ? C_WHITE : edge_base;
+        cv_rect(x, 4, 55, 67, card);
+        cv_rect(x, 4, 55, 2, edge);
+        cv_rect(x, 69, 55, 2, trim);
+        if (pg->id[i] != 0xFFu) {
+            param_format(&TP[pg->id[i]], t->p[pg->id[i]], val, &unit);
+            cv_text(x + 5, 12, &FONT_TINY, TP[pg->id[i]].label, edge);
+            cv_text(x + 5, 27, &FONT_S, val, C_WHITE);
+            if (unit[0])
+                cv_text(x + 5, 50, &FONT_TINY, unit, edge_base);
+        }
+    }
+    cv_blit(0, Y_LABEL);
+}
+
+/* Own-envelope engines use the first ENV page.  The fourth is informative:
+ * OFF means the factory patch remains completely untouched. */
+UI_SMALL static void draw_env_ovr_columns(const track_t *t)
+{
+    static const uint8_t id[3] = {P_ESYNC, P_ATK, P_REL};
+    static const char *const label[4] = {"ENV OVR", "ATTACK", "RELEASE", "NATIVE"};
+    uint32_t i;
+    cv_begin(240, Y_SEP_END - Y_LABEL, RGB(12, 1, 18));
+    cv_rect(0, 0, 240, 2, RGB(255, 73, 215));
+    for (i = 0; i < 4u; i++) {
+        char val[14];
+        const char *unit = "";
+        int32_t x = 4 + (int32_t)i * 59;
+        uint16_t edge = (i < 3u && i == ui.hot_col && ui.hot_t) ? C_WHITE : RGB(255, 73, 215);
+        cv_rect(x, 4, 55, 67, RGB(45, 5, 58));
+        cv_rect(x, 4, 55, 2, edge);
+        cv_rect(x, 69, 55, 2, RGB(128, 20, 145));
+        if (i < 3u) {
+            int32_t v = i == 0u ? t->env_ovr_on : i == 1u ? t->env_ovr_atk : t->env_ovr_rel;
+            const param_desc_t *d = i == 0u ? &ENV_OVR_DESC : &TP[id[i]];
+            param_format(d, v, val, &unit);
+            cv_text(x + 5, 12, &FONT_TINY, label[i], edge);
+            cv_text(x + 5, 27, &FONT_S, val, C_WHITE);
+            if (unit[0]) cv_text(x + 5, 50, &FONT_TINY, unit, RGB(255,145,226));
+        } else {
+            cv_text(x + 5, 12, &FONT_TINY, label[i], RGB(0,225,255));
+            cv_text(x + 5, 29, &FONT_TINY, t->env_ovr_on ? "ACTIVE" : "ORIGINAL", C_WHITE);
+            cv_text(x + 5, 50, &FONT_TINY, t->env_ovr_on ? "ATK/REL" : "PATCH", RGB(0,225,255));
+        }
+    }
+    cv_blit(0, Y_LABEL);
+}
+
 static void draw_columns(void)
 {
     uint32_t c;
@@ -963,6 +1278,27 @@ static void draw_columns(void)
     if (is_drum(TSEL) && !page_for_drum(cur_page())) {   /* "DRUM TRACK" (the graph says so) */
         for (c = 0; c < 4u; c++)
             draw_column(c, "", "", "", C_HI, -1, ICON_AUTO);
+        return;
+    }
+    if (cur_page()->fam == FAM_FX && cur_page()->id[0] == P_TFLT) {
+        draw_filter_column(TSEL);
+        return;
+    }
+    if (cur_page()->fam == FAM_FX && cur_page()->id[0] == P_IMIX) {
+        draw_mix_column(TSEL);
+        return;
+    }
+    if (cur_page()->fam == FAM_ENV && cur_page()->graph == GR_ADSR &&
+        ENGINES[TSEL->eng_req % NENGINES]->ownenv) {
+        draw_env_ovr_columns(TSEL);
+        return;
+    }
+    if (cur_page()->fam == FAM_ENV && cur_page()->graph == GR_ADSR) {
+        draw_env_columns(TSEL);
+        return;
+    }
+    if (cur_page()->fam == FAM_LFO && cur_page()->graph == GR_LFO) {
+        draw_lfo_columns(TSEL);
         return;
     }
     if (cur_page()->scope == SC_TRK) {                 /* TRACK LEVEL LEN PAN of the selected track */
@@ -1091,15 +1427,51 @@ static void draw_card_screen(void)
 {
     static uint32_t cached;
     static const uint16_t accents[4] = {
-        RGB(0, 220, 232), RGB(255, 73, 215), RGB(113, 255, 210), RGB(255, 184, 90)
+        RGB(0, 220, 232), RGB(255, 73, 215), RGB(113, 255, 210), RGB(0, 220, 232)
     };
     uint32_t i, sig = song.sel + TSEL->preset * 32u + TSEL->eng_req * 4096u +
                       (song.playing ? 65536u : 0u) + (ui.hot_col + 1u) * 131071u;
+    uint32_t insert = cur_page()->graph == GR_INS && cur_page()->id[0] == P_ITYPE;
+    uint32_t delay = cur_page()->fam == FAM_FX && cur_page()->id[0] == G_DTIME;
+    uint32_t revcho = cur_page()->fam == FAM_FX && cur_page()->id[0] == G_RSIZE;
+    uint32_t envdest = cur_page()->fam == FAM_ENV && cur_page()->id[0] == P_ED_FLT;
+    uint32_t lfodest = cur_page()->fam == FAM_LFO && cur_page()->id[0] == P_LD_PIT;
+    uint32_t arp2 = cur_page()->fam == FAM_ARP && cur_page()->id[0] == P_ASWING;
+    uint32_t edit = cur_page()->fam == FAM_EDIT;
+    uint32_t glo = cur_page()->fam == FAM_GLO;
+    uint16_t edit_edge = cur_page()->id[0] == P_E0 ? RGB(255, 73, 215) :
+                         cur_page()->id[0] == P_E4 ? RGB(0, 225, 255) :
+                         cur_page()->id[0] == P_FTYPE ? RGB(105, 255, 135) :
+                         cur_page()->id[0] == P_VOICE ? RGB(170, 90, 255) : RGB(255, 155, 45);
+    uint16_t edit_bg = cur_page()->id[0] == P_E0 ? RGB(52, 8, 66) :
+                       cur_page()->id[0] == P_E4 ? RGB(0, 55, 70) :
+                       cur_page()->id[0] == P_FTYPE ? RGB(5, 57, 35) :
+                       cur_page()->id[0] == P_VOICE ? RGB(38, 10, 70) : RGB(70, 31, 4);
+    uint16_t glo_edge = cur_page()->id[0] == G_BPM ? RGB(255, 73, 215) :
+                        cur_page()->id[0] == G_DUST ? RGB(0, 225, 255) :
+                        cur_page()->id[0] == G_MIDI ? RGB(105, 255, 135) :
+                        cur_page()->id[0] == G_DRCH ? RGB(255, 155, 45) :
+                        cur_page()->id[0] == G_CH1 ? RGB(170, 90, 255) :
+                        cur_page()->id[0] == G_ROUTE ? RGB(255, 220, 60) :
+                        cur_page()->id[0] == G_FXCH ? RGB(255, 80, 145) :
+                        cur_page()->id[0] == G_TXSRC ? RGB(0, 245, 190) : RGB(80, 160, 255);
+    uint16_t glo_bg = cur_page()->id[0] == G_BPM ? RGB(52, 8, 66) :
+                      cur_page()->id[0] == G_DUST ? RGB(0, 55, 70) :
+                      cur_page()->id[0] == G_MIDI ? RGB(5, 57, 35) :
+                      cur_page()->id[0] == G_DRCH ? RGB(70, 31, 4) :
+                      cur_page()->id[0] == G_CH1 ? RGB(38, 10, 70) :
+                      cur_page()->id[0] == G_ROUTE ? RGB(65, 45, 3) :
+                      cur_page()->id[0] == G_FXCH ? RGB(70, 7, 37) :
+                      cur_page()->id[0] == G_TXSRC ? RGB(0, 58, 46) : RGB(8, 31, 78);
+    uint16_t card_bg = edit ? edit_bg : glo ? glo_bg : (delay || lfodest || arp2) ? RGB(52, 8, 66) : revcho ? RGB(3, 67, 55) : envdest ? RGB(0, 62, 83) : RGB(0, 82, 111);
+    uint16_t card_edge = edit ? edit_edge : glo ? glo_edge : (delay || lfodest || arp2) ? RGB(255, 73, 215) : revcho ? RGB(113, 255, 210) : envdest ? RGB(0, 225, 255) : 0;
     const char *title = cur_page()->scope == SC_STEP || cur_page()->graph == GR_STEPS ? "SEQ" :
                         cur_page()->graph == GR_SCALE ? "SEL" :
-                        cur_page()->graph == GR_ARP ? "ARP" : "FX";
+                        cur_page()->graph == GR_ARP ? "ARP" : arp2 ? "ARP 2" : (edit || glo) ? cur_page()->title : insert ? "INSERT" : lfodest ? "LFO DEST" : delay ? "DELAY" :
+                        revcho ? "REV/ECO" : envdest ? "ENV DEST" : "FX";
     char name[20], num[3];
     const engine_t *e = ENGINES[TSEL->eng_req % NENGINES];
+    sig += (uint32_t)cur_page()->id[0] * 4099u;
     for (i = 0; i < 4u; i++)
         sig += str_hash(17u + i, ui.big_l[i]) + str_hash(29u + i, ui.big_v[i]) +
                str_hash(41u + i, ui.big_u[i]);
@@ -1117,13 +1489,13 @@ static void draw_card_screen(void)
             cv_blit(0, 0);
             cv_begin(240, 120, C_BLACK);
         }
-        cv_rect(x, y, 112, 82, RGB(0, 82, 111));
-        cv_rect(x, y, 112, 3, accents[i]);
+        cv_rect(x, y, 112, 82, card_bg);
+        cv_rect(x, y, 112, 3, card_edge ? card_edge : accents[i]);
         num[0] = (char)('1' + i); num[1] = 0;
-        cv_text(x + 8, y + 6, &FONT_S, num, accents[i]);
+        cv_text(x + 8, y + 6, &FONT_S, num, C_WHITE);
         cv_text(x + 30, y + 6, &FONT_S, ui.big_l[i], C_WHITE);
         cv_text(x + 10, y + 27, &FONT_L, ui.big_v[i], C_WHITE);
-        if (ui.big_u[i][0]) cv_text(x + 10, y + 61, &FONT_TINY, ui.big_u[i], accents[i]);
+        if (ui.big_u[i][0]) cv_text(x + 10, y + 61, &FONT_TINY, ui.big_u[i], card_edge ? card_edge : accents[i]);
     }
     if (user_of(TSEL) < UP_SLOTS)
         up_name(user_of(TSEL), name);
@@ -1135,6 +1507,72 @@ static void draw_card_screen(void)
     cv_text(8, 96, &FONT_S, name, C_WHITE);
     cv_text(184, 96, &FONT_S, song.playing ? "PLAY" : "STOP", RGB(0, 220, 232));
     cv_blit(0, 120);
+}
+
+/* SPAMPY SLICER: preserve the 16-step pattern, but present it as a neon pad
+ * grid with the four live controls above it.  No slicer value is changed here. */
+UI_SMALL static void draw_slicer_screen(void)
+{
+    const track_t *t = TSEL;
+    uint32_t pass, i, pat = sl_pattern(t), mode = (uint32_t)t->p[P_SLCR];
+    uint32_t current = sl[t - trk].idx & 15u;
+    const uint16_t cyan = RGB(0, 225, 255), deep = RGB(0, 30, 45);
+    const uint16_t off = RGB(13, 26, 43), pink = RGB(255, 73, 215);
+
+    for (pass = 0; pass < 2u; pass++) {
+        cv_begin(240, 120, RGB(0, 10, 18));
+        cv_oy = pass ? -120 : 0;
+        cv_rect(0, 0, 240, 240, RGB(0, 10, 18));
+        cv_rect(0, 0, 240, 24, RGB(0, 24, 37));
+        cv_rect(0, 23, 240, 2, cyan);
+        cv_text(8, 4, &FONT_S, "SLICER", C_WHITE);
+        cv_text(199, 4, &FONT_S, "T", cyan);
+        { char tn[2] = {(char)('1' + song.sel), 0}; cv_text(211, 4, &FONT_S, tn, C_WHITE); }
+
+        for (i = 0; i < 4u; i++) {
+            int32_t x = 4 + (int32_t)i * 59;
+            uint16_t edge = i == ui.hot_col && ui.hot_t ? C_WHITE : cyan;
+            cv_rect(x, 31, 55, 53, deep);
+            cv_rect(x, 31, 55, 2, edge);
+            cv_rect(x, 82, 55, 2, RGB(0, 94, 122));
+            cv_text(x + 5, 38, &FONT_TINY, ui.big_l[i], edge);
+            cv_text(x + 5, 55, &FONT_S, ui.big_v[i], C_WHITE);
+            if (ui.big_u[i][0])
+                cv_text(x + 5, 70, &FONT_TINY, ui.big_u[i], cyan);
+        }
+
+        cv_rect(8, 96, 224, 114, RGB(0, 20, 31));
+        cv_rect(8, 96, 224, 2, cyan);
+        cv_rect(8, 208, 224, 2, RGB(0, 94, 122));
+        cv_rect(8, 96, 2, 114, RGB(0, 94, 122));
+        cv_rect(230, 96, 2, 114, RGB(0, 94, 122));
+        cv_text(16, 105, &FONT_TINY, "16 STEP PATTERN", cyan);
+        cv_text(181, 105, &FONT_TINY, mode ? "RUN" : "OFF", mode ? pink : C_DIM);
+
+        for (i = 0; i < 16u; i++) {
+            int32_t x = 14 + (int32_t)i * 13;
+            int on = (pat >> i) & 1u;
+            uint16_t fill = !mode ? off : on ? cyan : deep;
+            cv_rect(x, 135, 11, 43, fill);
+            if (on && mode)
+                cv_rect(x + 2, 138, 7, 2, C_WHITE);
+            if (!on && mode == SL_STUT) {
+                cv_rect(x + 2, 146, 7, 1, RGB(0, 94, 122));
+                cv_rect(x + 2, 154, 7, 1, RGB(0, 94, 122));
+                cv_rect(x + 2, 162, 7, 1, RGB(0, 94, 122));
+            }
+            if (mode && i == current) {
+                cv_rect(x - 1, 132, 13, 2, C_WHITE);
+                cv_rect(x - 1, 179, 13, 2, pink);
+                cv_rect(x - 1, 134, 2, 45, C_WHITE);
+                cv_rect(x + 10, 134, 2, 45, C_WHITE);
+            }
+        }
+        cv_text(16, 190, &FONT_TINY, "STEP", C_GRAY);
+        cv_text(180, 190, &FONT_TINY, "ACTIVE", cyan);
+        cv_blit(0, pass * 120u);
+    }
+    cv_oy = 0;
 }
 static void vis_draw(void);                     /* ui_vis.c */
 static int vis_shown(void);
@@ -1610,8 +2048,25 @@ UI_SMALL static void ui_draw(void)
         return;
     }
     cursor_fix();
+    if (!ui.home && cur_page()->graph == GR_SLCR) {
+        draw_capture = 1;
+        draw_columns();
+        draw_capture = 0;
+        draw_slicer_screen();
+        ui_timers();
+        ui.force = 0;
+        return;
+    }
     if (!ui.home && (cur_page()->graph == GR_FX || cur_page()->graph == GR_SCALE ||
-        cur_page()->graph == GR_ARP || cur_page()->graph == GR_STEPS || cur_page()->scope == SC_STEP)) {
+        cur_page()->graph == GR_ARP || cur_page()->graph == GR_STEPS ||
+        (cur_page()->fam == FAM_ARP && cur_page()->id[0] == P_ASWING) ||
+        (cur_page()->graph == GR_INS && cur_page()->id[0] == P_ITYPE) ||
+        (cur_page()->fam == FAM_FX && (cur_page()->id[0] == G_DTIME || cur_page()->id[0] == G_RSIZE)) ||
+        (cur_page()->fam == FAM_ENV && cur_page()->id[0] == P_ED_FLT) ||
+        (cur_page()->fam == FAM_LFO && cur_page()->id[0] == P_LD_PIT) ||
+        cur_page()->fam == FAM_EDIT ||
+        cur_page()->fam == FAM_GLO ||
+        cur_page()->scope == SC_STEP)) {
         draw_capture = 1;
         draw_columns();
         draw_capture = 0;

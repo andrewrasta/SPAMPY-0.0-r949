@@ -76,7 +76,8 @@ static uint32_t trk_index(const track_t *t) { return (uint32_t)(t - trk); }
 
 static uint32_t trk_midi_ch(uint32_t i)    /* MIDI channel 0..15 of track i (keys -> MIDI out); 2.6: GLO > MIDI */
 {                                          /* (2.6: OFF is OFF, in and out: 0xFF, nothing sent) */
-    int32_t c = i < 3u ? song.g[G_CH1 + i] : i == TRK_DRUM ? song.g[G_DRCH] : 0;
+    static const uint8_t GCH[4] = {G_CH1, G_CH2, G_CH3, G_CH4};
+    int32_t c = i < 4u ? song.g[GCH[i]] : i == TRK_DRUM ? song.g[G_DRCH] : 0;
     return c >= 1 && c <= 16 ? (uint32_t)c - 1u : 0xFFu;
 }
 /* a note on (vel > 0) / off to MIDI OUT on channel ch (trk_midi_ch: 0xFF, the track's MIDI OFF: nothing) */
@@ -653,6 +654,8 @@ static void rec_hit(track_t *t, uint32_t lane, uint32_t lvl, uint32_t rat)
     int was_empty = !(t->dstep[idx % NSTEP].on[0] | t->dstep[idx % NSTEP].on[1]);
     undo_mark(t, UNDO_REC(t));
     dstep_set(&t->dstep[idx], lane, lvl, rat);
+    if (drum_kit_lock())
+        drum_step_kit_set(idx, lane, drum_kit());
     if (!roll_rec)                                  /* (a roll's hits stay on its grid) */
         rec_micro_set(t, idx, was_empty);
     t->seq_active = 1;
@@ -1028,9 +1031,10 @@ static void ft_close(void)
         uint32_t idx = (ft_ev[i].t * len * 2u + T) / (2u * T) % len;
         int was_empty = is_drum(t) ? !(t->dstep[idx].on[0] | t->dstep[idx].on[1])
                                    : !(t->step[idx].time == ST_NOTE && t->step[idx].n);
-        if (is_drum(t))
+        if (is_drum(t)) {
             dstep_set(&t->dstep[idx], ft_ev[i].note & 15u, ft_ev[i].vel & 3u, 0);
-        else
+            if (drum_kit_lock()) drum_step_kit_set(idx, ft_ev[i].note & 15u, drum_kit());
+        } else
             step_add(t, idx, ft_ev[i].note, ft_ev[i].vel, vel_lvl(ft_ev[i].vel), 0);
         if (rec_quant_off && was_empty) {             /* (2.7) QUANT OFF: its time off the grid, as the nudge */
             uint32_t u = (ft_ev[i].t * len * 128u + T) / (2u * T);   /* its place in 1/64 steps (24 s x 64 steps:
@@ -1204,7 +1208,8 @@ static void arp_remove(track_t *t, uint32_t note)
  * CHORD all the held notes together (the first 4), an octave higher each step through OCT. ORD (Felucca 1.4) always
  * plays the notes in the order they were pressed (up to 2.6 it played as UP unless ARP 2 ORD was PLAY) */
 enum { AM_OFF, AM_UP, AM_DN, AM_UPDN, AM_RND, AM_ORD, AM_REPEAT, AM_DNUP, AM_UP8, AM_CONV, AM_DIVG, AM_PINKY,
-       AM_THUMB, AM_WALK, AM_CHORD };
+       AM_THUMB, AM_WALK, AM_CHORD, AM_NEON, AM_NPULSE, AM_NDRIVE, AM_NWIDE, AM_NSHIMMER, AM_NDRIFT, AM_NECHO,
+       AM_NHORIZON, AM_NCONST, AM_NSPACE, AM_NORBIT, AM_NCASCADE, AM_NPRISM, AM_NVECTOR };
 
 /* the arp's note list (its length returned, 0: nothing to play; up to 64, + 1 for UP+8): the held notes as they play
  * now (#191), each once (*cnt of them), sorted or as played, over OCT octaves */
@@ -1313,6 +1318,115 @@ static void arp_play(track_t *t, uint32_t n)
         rec_note(t, n, 100, 0, 0);
 }
 
+/* The SPAMPY NEON modes share the standard arp clock, gate, swing, probability
+ * and octave controls.  Only their note order differs, so they need no added
+ * voice allocation, buffers or persistent state. */
+static uint32_t arp_neon_note(track_t *t, uint32_t *list, uint32_t len)
+{
+    static const int8_t DRIVE[3] = {0, 7, 12};
+    static const uint8_t CONSTELLATION[8] = {0, 2, 1, 3, 1, 0, 2, 3};
+    uint32_t s = t->arp_idx, q = s - 1u, n, p, m = (uint32_t)t->p[P_AMODE];
+    uint32_t lo = 0, mid = (len - 1u) / 2u, hi = len - 1u;
+    switch (m) {
+    case AM_NPULSE:                                /* low / octave, then the next held note */
+        n = list[(s >> 1) % len];
+        return (uint32_t)clamp((int32_t)n + ((s & 1u) ? 12 : 0), 0, 127);
+    case AM_NDRIVE:                                /* root / fifth / octave bassline figure */
+        n = list[(s / 3u) % len];
+        return (uint32_t)clamp((int32_t)n + DRIVE[s % 3u], 0, 127);
+    case AM_NWIDE:                                 /* two notes low, then the same pair high */
+        n = list[(s & 1u) % len];
+        return (uint32_t)clamp((int32_t)n + ((s & 2u) ? 12 : 0), 0, 127);
+    case AM_NSHIMMER:                               /* root / high / middle, drifting through octaves */
+        switch (q % 6u) {
+        case 0: n = list[0]; break;
+        case 1: n = list[len - 1u] + 12u; break;
+        case 2: n = list[(len - 1u) / 2u]; break;
+        case 3: n = list[0] + 12u; break;
+        case 4: n = list[len - 1u]; break;
+        default: n = list[(len - 1u) / 2u] + 12u; break;
+        }
+        return (uint32_t)clamp((int32_t)n, 0, 127);
+    case AM_NDRIFT:                                 /* slow rise, a deliberate breath, then a high echo */
+        if ((q % 5u) == 3u)
+            return 128u;                            /* a silent arp step */
+        n = list[q % len];
+        return (uint32_t)clamp((int32_t)n + ((q % 5u) == 4u ? 12 : 0), 0, 127);
+    case AM_NECHO:                                  /* every held tone receives a second echo */
+        return list[(q >> 1) % len];
+    case AM_NHORIZON:                               /* low ascent, answered by a high descent */
+        if (q & 1u)
+            n = list[len - 1u - ((q >> 1) % len)] + 12u;
+        else
+            n = list[(q >> 1) % len];
+        return (uint32_t)clamp((int32_t)n, 0, 127);
+    case AM_NCONST:                                 /* fixed, deterministic constellation pattern */
+        n = list[CONSTELLATION[q & 7u] % len];
+        return (uint32_t)clamp((int32_t)n + (((q & 3u) == 3u) ? 12 : 0), 0, 127);
+    case AM_NSPACE:                                 /* interleaved low/high orbit: every held note is heard */
+        p = (q >> 1) % len;
+        n = list[(q & 1u) ? len - 1u - p : p];
+        return (uint32_t)clamp((int32_t)n + ((q & 1u) ? 12 + 12 * (int32_t)(p & 1u) : 12 * (int32_t)(p & 1u)), 0, 127);
+    case AM_NORBIT:                                 /* 12 steps, orbiting a chord's low / middle / high voices */
+        switch (q % 12u) {
+        case 0: n = list[lo]; break;
+        case 1: n = list[hi] + 12u; break;
+        case 2: n = list[mid]; break;
+        case 3: n = list[lo] + 12u; break;
+        case 4: n = list[hi]; break;
+        case 5: n = list[mid] + 12u; break;
+        case 6: n = list[lo] + 24u; break;
+        case 7: n = list[hi] + 12u; break;
+        case 8: n = list[mid]; break;
+        case 9: n = list[lo] + 12u; break;
+        case 10: n = list[hi] + 24u; break;
+        default: n = list[mid] + 12u; break;
+        }
+        return (uint32_t)clamp((int32_t)n, 0, 127);
+    case AM_NCASCADE:                               /* 16-step falling / rising staircase for long atmospheric chords */
+        switch (q & 15u) {
+        case 0: case 8: n = list[lo]; break;
+        case 1: case 9: n = list[mid]; break;
+        case 2: case 10: n = list[hi]; break;
+        case 3: case 11: n = list[mid] + 12u; break;
+        case 4: case 12: n = list[lo] + 12u; break;
+        case 5: case 13: n = list[hi] + 12u; break;
+        case 6: case 14: n = list[mid] + 24u; break;
+        default: n = list[lo] + 24u; break;
+        }
+        return (uint32_t)clamp((int32_t)n, 0, 127);
+    case AM_NPRISM:                                 /* crossed registers: a bright, cinematic answer to each low note */
+        switch (q & 7u) {
+        case 0: n = list[lo]; break;
+        case 1: n = list[hi] + 12u; break;
+        case 2: n = list[mid] + 12u; break;
+        case 3: n = list[lo] + 24u; break;
+        case 4: n = list[hi]; break;
+        case 5: n = list[mid]; break;
+        case 6: n = list[hi] + 24u; break;
+        default: n = list[lo] + 12u; break;
+        }
+        return (uint32_t)clamp((int32_t)n, 0, 127);
+    case AM_NVECTOR:                                /* 16-step rising / falling vector, derived from the reference arp pulse */
+        p = (q & 15u) < 8u ? (q & 15u) : 15u - (q & 15u);
+        n = list[p % len];
+        switch (q & 15u) {
+        case 1: case 3: case 5: case 7: case 8: case 10: case 12: case 14:
+            n += 12u;
+            break;
+        case 4: case 6: case 9: case 11:
+            n += 24u;
+            break;
+        default:
+            break;
+        }
+        return (uint32_t)clamp((int32_t)n, 0, 127);
+    default:                                       /* NEON: standard ascent + octave pickup */
+        n = list[s % len];
+        return (uint32_t)clamp((int32_t)n + ((s & 3u) == 3u ? 12 : 0), 0, 127);
+    }
+}
+
 /* an arp step: the next note of the list by MODE, or (CHORD) the first 4 notes together, OCT octaves in turn. 1: it
  * plays (arp_note set), 0: nothing to play */
 static int arp_step(track_t *t)
@@ -1322,7 +1436,11 @@ static int arp_step(track_t *t)
         return 0;
     t->arp_idx++;
     if (t->p[P_AMODE] != AM_CHORD) {
-        t->arp_note = (uint8_t)list[arp_pick(t, list, len)];
+        uint32_t m = (uint32_t)t->p[P_AMODE];
+        uint32_t n = m >= AM_NEON ? arp_neon_note(t, list, len) : list[arp_pick(t, list, len)];
+        if (n > 127u)
+            return 0;                               /* N DRIFT's intentionally empty step */
+        t->arp_note = (uint8_t)n;
         arp_play(t, t->arp_note);
         return 1;
     }
@@ -2342,7 +2460,12 @@ static void drum_step(track_t *t, const dstep_t *s, uint32_t skip)
     seq_out_track_off(t);                           /* the last step's hits end here */
     for (l = 0; m; l++, m >>= 1)
         if (m & 1u) {
-            trk_note_on(t, LANE_NOTE[l], lvl_vel(dstep_lvl(s, l), 100));
+            if (drum_kit_lock()) {
+                if (!trk_silent(t))
+                    drum_on_kit(LANE_NOTE[l], lvl_vel(dstep_lvl(s, l), 100), drum_step_kit_of(t->seq_idx, l));
+            }
+            else
+                trk_note_on(t, LANE_NOTE[l], lvl_vel(dstep_lvl(s, l), 100));
             seq_out_on(t, LANE_NOTE[l], lvl_vel(dstep_lvl(s, l), 100));
         }
 }
@@ -2364,7 +2487,12 @@ static void seq_ratchets(track_t *t, uint32_t into, uint32_t slen)
             done = (t->rat_lanes >> (2u * i)) & 3u;
             if (h > done && h < hits) {
                 t->rat_lanes = (t->rat_lanes & ~(3u << (2u * i))) | h << (2u * i);
-                trk_note_on(t, LANE_NOTE[i], lvl_vel(dstep_lvl(s, i), 100));
+                if (drum_kit_lock()) {
+                    if (!trk_silent(t))
+                        drum_on_kit(LANE_NOTE[i], lvl_vel(dstep_lvl(s, i), 100), drum_step_kit_of(t->seq_idx, i));
+                }
+                else
+                    trk_note_on(t, LANE_NOTE[i], lvl_vel(dstep_lvl(s, i), 100));
                 seq_out_on(t, LANE_NOTE[i], lvl_vel(dstep_lvl(s, i), 100));
             }
         }
@@ -2498,11 +2626,12 @@ static void seq_tick(track_t *t, uint32_t adv)
  * GLO > MIDI > CHi (2.6; 1, 2, 3 as before; a channel two tracks have: the first of them), else 0 */
 static track_t *midi_own(uint32_t ch)
 {
+    static const uint8_t GCH[4] = {G_CH1, G_CH2, G_CH3, G_CH4};
     uint32_t i;
     if (song.g[G_DRCH] && ch + 1u == (uint32_t)song.g[G_DRCH])
         return TDRUM;
-    for (i = 0; i < NPART && i < 3u; i++)
-        if (ch + 1u == (uint32_t)song.g[G_CH1 + i])
+    for (i = 0; i < NPART && i < 4u; i++)
+        if (ch + 1u == (uint32_t)song.g[GCH[i]])
             return &trk[i];
     return 0;
 }
@@ -2923,9 +3052,9 @@ static void events_block(uint32_t n)
         static uint32_t chans_was = 0xFFFFFFFFu;
         uint32_t rt = (uint32_t)song.g[G_ROUTE];
         uint32_t chans = (uint32_t)(song.g[G_CH1] & 31) | (uint32_t)(song.g[G_CH2] & 31) << 5 |
-                         (uint32_t)(song.g[G_CH3] & 31) << 10 | (uint32_t)(song.g[G_CHOTH] & 1) << 15 |
-                         (uint32_t)(song.g[G_DRCH] & 31) << 16 | (uint32_t)(song.g[G_FXCH] & 31) << 21;   /* (2.7: FX CH too:
-                                                       * its channel's notes go to the effects from then on) */
+                         (uint32_t)(song.g[G_CH3] & 31) << 10 | (uint32_t)(song.g[G_CH4] & 31) << 15 |
+                         (uint32_t)(song.g[G_CHOTH] & 1) << 20 | (uint32_t)(song.g[G_DRCH] & 31) << 21 |
+                         (uint32_t)(song.g[G_FXCH] & 31) << 26;
         if ((rt != route_was && (rt >= 2u || route_was >= 2u)) || (chans != chans_was && chans_was != 0xFFFFFFFFu)) {
             panic_req = (uint8_t)((1u << NTRK) - 1u);
             seq_out_all_off();                        /* (MIDI OUT: the notes on end on the channels they went out on) */

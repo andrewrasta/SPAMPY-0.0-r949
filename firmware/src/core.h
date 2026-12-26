@@ -6,8 +6,8 @@
  * pattern and the pattern parameters of its track_t). The parts share one budget of
  * NVOICE sounding voices (voice.c). */
 #include <stdint.h>
-#define NVOICE 10                /* experiment: shared polyphony across four synth tracks */
-#define NPOLY 10
+#define NVOICE 16                /* shared polyphony across four synth tracks */
+#define NPOLY 16
 #define NPART 4                  /* experiment: synth parts tracks 1..4 */
 #define NTRK 5                   /* + the drum track */
 #define TRK_DRUM 4
@@ -108,6 +108,8 @@ enum {                          /* global parameters */
                                  * 1..16; seq.c remote_cc, ui_input.c remote_poll; a setting of the FM-1) */
     G_CLKOUT,                   /* SLOOP 2.7, GLO > MIDI 3: CLK OUT, the MIDI clock (24 a beat) and START / STOP out on USB
                                  * while SYNC is INT (seq.c clkout_block; a setting of the FM-1, kept in DR MAP's byte) */
+    G_CH4,                      /* SPAMPY: dedicated MIDI channel for synth track 4 */
+    G_CLICKLVL,                 /* SPAMPY: metronome gain, independent of the drum track */
     G_COUNT
 };
 
@@ -116,9 +118,11 @@ typedef struct {
     uint8_t note, vel, gate, active;
     uint8_t stage;               /* env: 0 off, 1 attack, 2 decay/sustain, 3 release, 4 fading out (given up) */
     uint8_t kill;                /* stage 4: blocks of the fade left */
+    uint8_t dest_stage;          /* independent ENV DEST source: 1 atk, 2 sustain, 3 release */
     uint8_t pitch_frac;          /* the glide between 1/16 semitones: pitch_cur + pitch_frac / 256 */
     int16_t penv;                /* the pitch envelope (ENV > PIT): Q15, a fast fall from the note's start */
     int32_t env;                 /* Q24 */
+    int32_t dest_env;            /* Q24: modulation-only ENV DEST, never changes the native voice */
     int32_t env_out;             /* last control-rate amplitude, Q15 */
     int32_t pitch16, pitch_cur;  /* 1/16 semitone, with glide */
     int32_t gstep;               /* glide: 1/4096 semitone per control tick, 0 = RATE (GLIDE: the time an octave takes) */
@@ -178,6 +182,9 @@ typedef struct {
     const param_desc_t *(*desc)(const struct track *t, uint32_t k);
     /* optional: once per block and part, before its voices (also with no voice sounding) */
     void (*block)(struct track *t);
+    /* Optional native envelope level, Q15, for ENV DEST while an own-envelope
+     * engine has ENV OVR enabled. */
+    int32_t (*env_source)(struct track *t, voice_t *v);
     /* 1 = the engine's own envelopes are the voice's amplitude (FM6): voice.c renders it at 1.0 (no ADSR, no
      * velocity; LFO -> AMP and the fades still apply; ENV is 0) and the voice ends when done() says so (once
      * per control tick, before the render), not at the end of the ADSR's release */
@@ -229,6 +236,9 @@ enum { FC_NORM, FC_FILL, FC_NOFILL };     /* (3: as FC_NORM) */
 
 typedef struct track {
     int16_t p[P_COUNT];
+    /* Live-only own-envelope override.  Kept out of p[] deliberately: its
+     * controls must never alter a preset's normal ADSR page or its graph. */
+    int16_t env_ovr_on, env_ovr_atk, env_ovr_rel, env_dest_on;
     uint8_t engine, preset;      /* engine: what the audio ISR renders */
     uint8_t eng_req;             /* engine the UI asked for (the ISR switches at a block start) */
     uint8_t user;                /* user preset slot + 1 the sound came from (UI), 0 = none */

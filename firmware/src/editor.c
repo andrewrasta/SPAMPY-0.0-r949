@@ -525,7 +525,7 @@ UI_SMALL static uint32_t ed_bk_commit(void)
         persist_t p;
         if (ed_flash_busy())
             return 3;
-        if (n != MIDI_PART && n != 2u * ML_N && n != 2u * ML_N + 4u)
+        if (n != MIDI_PART && n != MIDI_PART_OLD && n != 2u * ML_N && n != 2u * ML_N + 4u)
             return 2;
         midi_part_read(raw, n);                           /* (every entry and channel checked) */
         persist_fill(&p);

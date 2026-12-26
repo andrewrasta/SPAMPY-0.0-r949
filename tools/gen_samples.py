@@ -39,6 +39,7 @@ SRC = Path(__file__).resolve().parents[1]
 GENDIR = SRC / "build" / "genwav"
 CACHE = SRC / "build" / "gen_samples.cache"
 CC0 = SRC / "assets" / "samples-cc0"
+KAVINSKY = SRC / "assets" / "kavinsky"
 TR = 22050                                   # stored sample rate
 
 # set -> kind ("oneshot" decaying, "sus" looped sustain, "piano" its attack then a steady loop that the
@@ -60,8 +61,13 @@ SET_PRESETS = {
     "SCRCH": ("SCRATCH", [0, 0, 0, 0, 127, 0, 8, 0], (0, 127, 127, 18), 0, (0, 0, 0, 0), ()),
     "PERC": ("GM KIT", [0, 0, 0, 0, 127, 0, 0, 0], (0, 127, 127, 60), 0, (0, 0, 0, 6), ()),
 }
-# more presets on a set: (set, name, E[], env, mono, sends, more)
-EXTRA_PRESETS = []
+# More presets on an existing set.  The PIANO, VIBES and FLUTE samples are
+# already packed into this firmware; these entries only expose the four
+# selectable sounds in the preset browser.
+EXTRA_PRESETS = [
+    ("PIANO", "GRAND PNO", [0, 0, 0, 0, 127, 0, 0, 52], (0, 110, 0, 58), 0, (0, 6, 8, 24), ()),
+    ("PIANO", "DUSTY PNO", [0, 0, 48, 0, 60, 0, 18, 0], (0, 92, 0, 44), 0, (0, 15, 18, 60), ()),
+]
 
 KIT_BASE = 53                     # F3, the lowest FM-1 key
 
@@ -96,6 +102,28 @@ GM_FADE = {"crash": 0.16, "ride": 0.16}               # the cymbals fade out ove
 # percussion further back, as the synthesised kits (tools/level_drumkits.py); the click's wood block stays
 GM_GAIN = {"chh": -9, "ohh": -9, "crash": -8, "ride": -9, "shaker": -8, "tamb": -6, "conga": -4, "cowbell": -4,
            "claves": -4}
+
+# The fixed SPAMPY KAVINSKY drum kit.  These are the original supplied
+# recordings on the existing 16 FM-1 drum lanes; their relative levels are
+# intentionally preserved (no normalisation, trimming or tail shaping).
+KAVINSKY_LANES = (
+    (36, "MMP_EP3_Kick_One_Shot_01.wav"),
+    (35, "MMP_EP3_Kick_One_Shot_02.wav"),
+    (38, "MMP_EP3_Snare_One_Shot_01.wav"),
+    (39, "MMP_EP3_Clap_One_Shot_04.wav"),
+    (42, "MMP_EP3_Closed_Hat_One_Shot_03.wav"),
+    (46, "MMP_EP3_Open_Hat_One_Shot_01.wav"),
+    (44, "MMP_EP3_Closed_Hat_One_Shot_09.wav"),
+    (37, "MMP_EP3_Clap_One_Shot_05.wav"),
+    (40, "MMP_EP3_Snare_One_Shot_02.wav"),
+    (43, "MMP_EP3_Kick_One_Shot_03.wav"),
+    (48, "MMP_EP3_Snare_One_Shot_05.wav"),
+    (49, "MMP_EP3_Open_Hat_One_Shot_02.wav"),
+    (51, "MMP_EP3_Kick_One_Shot_05.wav"),
+    (70, "MMP_EP3_Snare_One_Shot_06.wav"),
+    (63, "MMP_EP3_Snare_One_Shot_08.wav"),
+    (56, "MMP_EP3_Snare_One_Shot_09.wav"),
+)
 
 # SLICE's BREAK: (step, GM role, gain) on a bar of 16ths; the open hat is choked by the next hat
 BREAK_BPM, BREAK_STEPS = 120, 16
@@ -339,6 +367,20 @@ class Builder:
         self.sets.append(("PERC", z0, len(self.zones) - z0))
         self.kinds["PERC"] = "kit"
 
+    def kavinsky_kit(self):
+        entries = []
+        for note, filename in KAVINSKY_LANES:
+            path = KAVINSKY / filename
+            if not path.is_file():
+                raise SystemExit(f"missing KAVINSKY drum file: {path}")
+            sr, x = read_any_wav(path)
+            x = resample(x, sr, TR)
+            smp = [max(-32768, min(32767, int(v * 32767))) for v in x]
+            off, st = self.add(smp, len(smp))
+            entries.append(dict(off=off, n=len(smp), ls=len(smp), le=len(smp), looped=False,
+                                sr=TR, root16=note * 16, pred=st[0], idx=st[1], key=note))
+        self.add_set("KAVINSKY", "kit", entries)
+
     def cc0_set(self, name, kind):
         if name in {"BASS", "HORNS", "STRGS", "SCRCH"}:
             self.sets.append(("EMPTY", len(self.zones), 0))
@@ -437,6 +479,7 @@ def input_key(have_cc0):
     files = sorted(GENDIR.glob("*.wav"))
     if have_cc0:
         files += sorted(CC0.glob("*/*.wav"))
+    files += sorted(KAVINSKY.glob("*.wav"))
     for p in files:
         h.update(str(p.relative_to(SRC)).encode() + b"\0")
         h.update(hashlib.sha256(p.read_bytes()).digest())
@@ -462,7 +505,7 @@ def main(out):
         for name, kind in CC0_SETS:
             if kind != "kit":                       # the CC0 KIT feeds the GM kit
                 b.cc0_set(name, kind)
-    b.gm_kit(have_cc0)
+    b.kavinsky_kit()
     if os.environ.get("FELUCCA_SLICE") == "1":       # SLICE's BREAK: only when that engine is built
         b.slice_break()                             # last: the sets' offsets stay as they were
     text = b.header()
